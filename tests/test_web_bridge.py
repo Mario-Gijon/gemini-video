@@ -51,6 +51,9 @@ class BridgeTests(unittest.TestCase):
             self.assertFalse(bridge.save_access("FAKE"))
             self.assertFalse(bridge.analyze("test", OPTIONS))
             bridge._select(str(self.video))
+            self.assertTrue(bridge.profile_action('add', name='Ejemplo'))
+            ident = bridge.state()['profiles'][0]['id']
+            self.assertTrue(bridge.profile_action('select', ident))
             self.assertTrue(bridge.analyze("test", OPTIONS))
             self.assertFalse(bridge.analyze("test", OPTIONS))
             release.set()
@@ -90,16 +93,13 @@ class BridgeTests(unittest.TestCase):
         self.assertIn("simulado", target.read_text())
 
     def test_access_uses_only_injected_store(self):
-        class Store:
-            configured = False
-            def is_configured(self):
-                return self.configured
-            def save(self, credential):
-                self.configured = True
-        store = Store()
+        from gemini_video.profiles import ProfileStore
+        store = ProfileStore(Path(self.temp.name))
         bridge = Bridge(store=store, dispatch=lambda *args: None)
         self.assertFalse(bridge.state()["configured"])
-        self.assertFalse(bridge.save_access("invalid key"))
-        self.assertTrue(bridge.save_access("FAKE_TEST_KEY"))
+        self.assertFalse(bridge.save_access("FAKE_TEST_KEY"))
+        self.assertTrue(bridge.profile_action("add", name="Proyecto", key="FAKE_TEST_KEY"))
+        ident = bridge.state()["profiles"][0]["id"]
+        self.assertTrue(bridge.profile_action("select", ident))
         self.assertTrue(bridge.state()["configured"])
         self.assertNotIn("FAKE_TEST_KEY", repr(bridge.state()))

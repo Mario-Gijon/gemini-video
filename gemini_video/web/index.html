@@ -39,6 +39,7 @@
             <span id="filename" class="filename">Ningún vídeo seleccionado</span>
           </div>
           <div class="fields">
+            <label>Proyecto<select id="project"></select></label>
             <label>Modelo<select id="model"></select></label>
             <label>Modo<select id="mode"></select></label>
             <label>Razonamiento<select id="thinking"></select></label>
@@ -65,11 +66,13 @@
 </div>
 <dialog id="settings-dialog" aria-labelledby="settings-title">
   <form id="settings-form">
-    <h2 id="settings-title">Ajustes de acceso</h2>
-    <p id="settings-help">La clave se guarda de forma privada en este equipo.</p>
-    <label id="key-label">Nueva clave de API<input id="key" type="password" autocomplete="off"></label>
+    <h2 id="settings-title">Proyectos</h2>
+    <p id="settings-help">Copia el nombre manualmente desde AI Studio. La clave se guarda de forma privada en este equipo.</p>
+    <label>Proyecto para editar<select id="edit-project"></select></label>
+    <label>Nombre del proyecto<input id="project-name" maxlength="100" autocomplete="off"></label>
+    <label id="key-label">Clave de API<input id="key" type="password" autocomplete="off"></label>
     <p id="key-status" role="status"></p>
-    <div class="buttons"><button type="button" class="secondary" id="close-settings">Cerrar</button><button class="primary" id="save-key">Guardar clave</button></div>
+    <div class="buttons"><button type="button" class="secondary" id="add-project">Añadir</button><button type="button" class="secondary" id="rename-project">Renombrar</button><button type="button" class="secondary" id="replace-key">Reemplazar clave</button><button type="button" class="secondary" id="delete-project">Eliminar</button><button type="button" class="secondary" id="close-settings">Cerrar</button></div>
   </form>
 </dialog>
 <script>/*SCRIPT*/</script>

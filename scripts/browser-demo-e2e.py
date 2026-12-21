@@ -42,6 +42,7 @@ def main():
         assert post('/api/select', {'name': 'x.mp4', 'type': 'video/mp4', 'bytes': 'x'})[0] == 400
         assert post('/api/select', {'name': 'x' * 17000, 'type': 'video/mp4'})[0] == 400
         assert post('/api/unknown', {})[0] == 404
+        assert post('/api/profile', {'action': 'add', 'id': None, 'name': 'Ficticio', 'key': 'FAKE_NEVER_ACCEPT'})[0] == 400
         assert post('/api/analyze', {'prompt': 'test', 'scenario': 'success', 'options': {'model': 'gemini-helium', 'mode': 'AGENTIC', 'thinking': 'HIGH', 'resolution': 'HIGH', 'fps': 2}})[1] == b'false'
         assert http('OPTIONS', '/api/state')[0] != 200
         blocked = []
@@ -63,7 +64,16 @@ def main():
                 page.locator('#filename').get_by_text('fixture-sintetico.mp4').wait_for()
                 page.locator('#settings').click()
                 assert page.locator('#key-label').is_hidden()
+                page.locator('#project-name').fill('Proyecto ficticio')
+                page.locator('#add-project').click()
+                page.get_by_text('Proyecto actualizado.').wait_for()
                 page.locator('#close-settings').click()
+                page.locator('#project').select_option(label='Proyecto ficticio')
+                page.wait_for_function("() => current && current.selected === document.querySelector('#project').value && !!current.selected")
+                page.reload()
+                page.wait_for_function("document.querySelector('#project').value !== ''")
+                page.locator('input[type=file]').set_input_files({'name': 'fixture-sintetico.mp4', 'mimeType': 'video/mp4', 'buffer': b'synthetic-not-video'})
+                page.locator('#filename').get_by_text('fixture-sintetico.mp4').wait_for()
                 page.locator('#mode').select_option('STATIC')
                 page.locator('#fps').fill('2')
                 page.locator('#mode').select_option('AGENTIC')
@@ -83,6 +93,7 @@ def main():
                 meta = next(d for d in downloads if d.suggested_filename.endswith('.json'))
                 assert 'Resultado simulado' in Path(md.path()).read_text()
                 data = json.loads(Path(meta.path()).read_text())
+                assert data['project'] == 'Proyecto ficticio'
                 assert data['options']['media_processing'] == 'AGENTIC' and 'video_metadata' not in data['options']
                 page.locator('#scenario').select_option('partial')
                 page.locator('#analyze').click()
@@ -90,7 +101,7 @@ def main():
                 assert page.locator('#output script, #output img, #output a').count() == 0
                 assert page.evaluate('window.syntheticAttack === undefined')
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-                page.screenshot(path=str(captures / f'synthetic-{width}x{height}.png'), full_page=True)
+                assert page.locator('#project').count() == 1
                 page.locator('#scenario').select_option('error')
                 page.locator('#analyze').click()
                 page.get_by_text('No se pudo completar el análisis.', exact=True).wait_for(timeout=10000)

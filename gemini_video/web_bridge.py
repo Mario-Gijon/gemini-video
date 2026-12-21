@@ -4,6 +4,7 @@ from threading import RLock
 import os
 
 from .credentials import Credential, CredentialError, CredentialStore
+from .profiles import ProfileStore, MemoryProfiles
 from .export import ExportError, save_result
 from .options import Options, capabilities, effective_options
 from .session import Session, demo_run, live_run
@@ -35,7 +36,8 @@ class Bridge:
     def __init__(self, *, demo=False, store=None, dispatch=None):
         self._lock = RLock()
         self._demo = demo
-        self._store = store if store is not None else (None if demo else CredentialStore())
+        self._store = store if store is not None else (MemoryProfiles() if demo else ProfileStore())
+        self._dispatch = dispatch
         self._window = None
         self._path = None
         self._result = None
@@ -53,13 +55,15 @@ class Bridge:
 
     def _refresh_access(self):
         try:
-            self._configured = bool(self._store and self._store.is_configured())
-            self._access = ("Simulación sin conexión" if self._demo else
-                            "Clave configurada · Sin validación en línea" if self._configured else
-                            "Configura la clave en Ajustes de acceso.")
-        except CredentialError:
-            self._configured = False
-            self._access = "La configuración de acceso no es segura o no está disponible."
+            data = self._store.list() if self._store else {'profiles': [], 'selected': None}
+            self._profiles = data['profiles']
+            self._selected = data['selected']
+            self._configured = self._selected is not None
+            self._access = ('Proyecto seleccionado · Sin validación en línea.' if self._configured
+                            else 'Selecciona un proyecto en Ajustes de acceso.')
+        except (CredentialError, OSError):
+            self._profiles, self._selected, self._configured = [], None, False
+            self._access = 'La configuración de acceso no es segura o no está disponible.'
 
     def _changed(self):
         self._revision += 1
@@ -81,9 +85,6 @@ class Bridge:
             self._status = ERRORS.get(code, "No se pudo completar el análisis.")
             if cleanup:
                 self._status += " No se pudo eliminar el archivo remoto."
-            if code == "client_configuration" and not self._demo:
-                self._configured = False
-                self._access = "No se pudo cargar la clave. Vuelve a configurarla."
         else:
             self._result = result
             self._status = "Análisis finalizado."
@@ -131,7 +132,7 @@ class Bridge:
                 "cleanup_failed": r.cleanup_failed,
             }
             return {"revision": self._revision, "demo": self._demo, "configured": self._configured,
-                    "access": self._access, "filename": self._path.name if self._path else None,
+                    "access": self._access, "profiles": self._profiles, "selected": self._selected, "filename": self._path.name if self._path else None,
                     "busy": self._session.busy, "phase": self._phase, "status": self._status,
                     "result": result, "capabilities": capabilities()}
 
@@ -153,20 +154,38 @@ class Bridge:
             self._end_dialog()
 
     def save_access(self, value):
+        # Legacy single-key configuration is deliberately unavailable in this UI.
+        return False
+
+    def profile_action(self, action, ident=None, name=None, key=None):
         with self._lock:
-            if self._demo or self._session.busy or not isinstance(value, str):
+            if self._store is None or (self._demo and key is not None):
                 return False
             try:
-                self._store.save(Credential(value.strip()))
-            except (CredentialError, OSError):
+                if action == 'add':
+                    if self._demo:
+                        self._store.add(name)
+                    else:
+                        self._store.add(name, Credential(key.strip()))
+                elif action == 'select':
+                    self._store.select(ident or None)
+                elif action == 'rename':
+                    self._store.rename(ident, name)
+                elif action == 'replace' and not self._demo:
+                    self._store.replace(ident, Credential(key.strip()))
+                elif action == 'delete':
+                    self._store.delete(ident)
+                else:
+                    return False
+                self._refresh_access()
+                self._changed()
+                return True
+            except (CredentialError, OSError, TypeError, AttributeError, ValueError):
                 return False
-            self._refresh_access()
-            self._changed()
-            return True
 
     def analyze(self, prompt, data):
         with self._lock:
-            if (self._dialog or self._session.busy or not (self._demo or self._configured)
+            if (self._dialog or self._session.busy or not self._configured
                     or not self._path or not video_path(str(self._path))
                     or not isinstance(prompt, str) or not prompt.strip()):
                 return False
@@ -176,9 +195,20 @@ class Bridge:
                 self._status = "Opciones no válidas. Revisa los valores."
                 self._changed()
                 return False
+            profile = next((p for p in self._profiles if p['id'] == self._selected), None)
+            if not profile:
+                return False
+            try:
+                credential = self._store.load_profile(profile['id']) if not self._demo else None
+            except (CredentialError, OSError):
+                self._status = 'No se pudo cargar la clave del proyecto seleccionado.'
+                self._changed()
+                return False
+            dispatch = self._dispatch or (demo_run if self._demo else
+                lambda path, prompt, options, progress: live_run(path, prompt, options, progress, credential=credential))
             self._phase = "starting"
             self._status = "Iniciando…"
-            if not self._session.start(self._path, prompt, options):
+            if not self._session.start(self._path, prompt, options, dispatch=dispatch, project_label=profile['name']):
                 self._phase = "idle"
                 self._status = "No se pudo iniciar el análisis."
                 self._changed()

@@ -129,7 +129,7 @@ def inside(fixture, capture):
         try:
             wait_for(lambda: window.events.loaded.is_set(), "load")
             wait_for(lambda: js("!!document.getElementById('mode').options.length"), "bridge")
-            assert js("Object.keys(window.pywebview.api).sort().join(',') === 'analyze,choose_video,copy_result,save_access,save_result,state'")
+            assert js("Object.keys(window.pywebview.api).sort().join(',') === 'analyze,choose_video,copy_result,profile_action,save_access,save_result,state'")
             from webview.dom import _dnd_state
             wait_for(lambda: _dnd_state["num_listeners"] > 0, "native drop registration")
             assert js("document.getElementById('fps').disabled")
@@ -143,7 +143,12 @@ def inside(fixture, capture):
             assert js("document.getElementById('fps').disabled && !document.getElementById('fps').value")
             js("document.getElementById('settings').click(); true")
             assert js("document.getElementById('settings-dialog').open")
-            js("document.getElementById('settings-dialog').dispatchEvent(new Event('close')); document.getElementById('close-settings').click(); true")
+            js("document.getElementById('project-name').value='Proyecto ficticio'; document.getElementById('add-project').click(); true")
+            wait_for(lambda: len(bridge.state()['profiles']) == 1, "profile created")
+            ident = bridge.state()['profiles'][0]['id']
+            wait_for(lambda: js("document.getElementById('project').options.length === 2"), "profile rendered")
+            js("document.getElementById('close-settings').click(); document.getElementById('project').value='" + ident + "'; document.getElementById('project').dispatchEvent(new Event('change')); true")
+            wait_for(lambda: bridge.state()['selected'] == ident, "profile selected")
             automate_dialog("open", fixture)
             js("document.getElementById('choose').click(); true")
             wait_for(lambda: bridge.state()["filename"] == fixture.name, "native open")

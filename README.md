@@ -1,6 +1,6 @@
 # Gemini Video Playground · GV-H2
 
-A standalone Spanish GTK 4 desktop application using PyGObject and the existing project virtual environment. No installation or network access is needed for the offline workflow.
+A standalone Spanish desktop application using WebView, with a GTK 4 fallback and the existing project virtual environment. No installation or network access is needed for the offline workflow.
 
 ## Run
 
@@ -12,7 +12,9 @@ From the project directory:
 .venv/bin/python -m gemini_video
 ```
 
-The last command opens the regular editor. It does not construct an SDK client on startup. The access settings accept a new masked key and store it privately in `$XDG_CONFIG_HOME/gemini-video/.env` or `~/.config/gemini-video/.env`. Startup checks file attributes only. The key is loaded only when the user explicitly starts a live analysis. No environment key is read. A failed credential load disables analysis until a key is saved again.
+The last command opens the main WebView. In Ajustes, copy each project name manually from AI Studio and add its API key using the masked field. Select a project above Modelo before analysis. Names are local labels, not verified accounts or Google project IDs. The last manually selected profile is remembered; deleting it leaves no selection until you explicitly choose another. Each run captures its project and credential when Analizar is pressed, and its original label appears in metrics and the JSON sidecar.
+
+Profiles use separate private key files and metadata under `$XDG_CONFIG_HOME/gemini-video` (or `~/.config/gemini-video`): the directory must be owned by the user with mode 0700 and files mode 0600. The old `.env` is left untouched and is not read or migrated by profiles. There is no automatic project switching, quota management, online key validation, account creation, or project creation. Avoid putting a secret in a project name. The GTK fallback is available with `--gtk`; it can select and use existing profiles but profile management is available only in the main WebView. The GTK offline demo and smoke remain available with `--offline-demo` and `--offline-smoke`.
 
 The demo uses fixed simulated output and never accesses credentials or the SDK. Select a local video and enter an instruction to exercise the interface. In AGENTIC mode FPS is unset and disabled. STATIC and AUTO support optional FPS up to 24. Results can be copied or saved as Markdown or text with a JSON sidecar. Existing destinations require confirmation. MAX_TOKENS results remain available with a warning and are never retried automatically.
 
@@ -29,6 +31,9 @@ No desktop entry is registered by the generator.
 ```sh
 .venv/bin/python -m unittest discover -s tests -v
 .venv/bin/python scripts/offline-smoke.py
+.venv/bin/python scripts/gtk-profile-smoke.py
+.venv/bin/python scripts/rv2-webview-smoke.py
+.venv/bin/python scripts/browser-demo-e2e.py
 ```
 
 The smoke runner creates temporary HOME and XDG directories, starts an isolated D-Bus and Xvfb session and exits automatically. It exercises GTK startup, masked settings using an in-memory store, FPS state, single-worker dispatch, simulated results and partial warnings. It requires permission to create local sockets and an X server. If sandbox restrictions deny these operations, run the same command in an authorized environment. Do not change sandbox protections.
@@ -47,9 +52,9 @@ For a manual visual check, open `--offline-demo` in an authorized desktop sessio
 
 La interfaz alternativa se abre con
 `.venv/bin/python -m gemini_video --webview-demo` para una simulación offline,
-o `--webview` para el modo normal. GTK 4 sigue siendo la opción predeterminada.
+o `--webview` para el modo normal. WebView es la opción predeterminada; usa `--gtk` para recuperar GTK 4.
 Consulta RV2 (validation evidence kept outside the public repository) para pruebas y QA-02 (validation evidence kept outside the public repository) para el lanzador local y su restauración.
 
 ## Browser QA demo (development only)
 
-The explicit local synthetic browser harness is started with `.venv/bin/python -m gemini_video --browser-demo`. It binds only to an ephemeral `127.0.0.1` port and stops with Ctrl-C. It uses no credentials, uploads no video bytes, and never contacts Gemini. See synthetic QA evidence and reproducible commands (validation evidence kept outside the public repository).
+The explicit local synthetic browser harness is started with `.venv/bin/python -m gemini_video --browser-demo`. It binds only to an ephemeral `127.0.0.1` port and stops with Ctrl-C. Use only fictitious project names and inputs; it accepts no API keys. Names and the selected ID exist only in the synthetic server memory and survive page refresh only until that server exits. It is isolated from desktop profiles, uploads no video bytes, and never contacts Gemini. See synthetic QA evidence and reproducible commands (validation evidence kept outside the public repository).

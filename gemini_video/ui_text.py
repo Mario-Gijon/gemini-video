@@ -31,7 +31,7 @@ def format_metrics(result):
     def number(key):
         value = usage.get(key)
         return str(value) if value is not None else "Sin dato"
-    lines = [f"Total · {number('total_token_count')}",
+    lines = ([f"Proyecto · {result.project_label}"] if result.project_label is not None else []) + [f"Total · {number('total_token_count')}",
              f"Entrada · {number('prompt_token_count')}",
              f"Caché · {number('cached_content_token_count')}",
              f"Herramientas · {number('tool_use_prompt_token_count')}",

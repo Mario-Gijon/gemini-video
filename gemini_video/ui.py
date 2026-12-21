@@ -9,6 +9,7 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from .credentials import Credential, CredentialError, CredentialStore
+from .profiles import ProfileStore
 from .export import ExportError, save_result
 from .options import Options, capabilities, effective_options
 from .session import Session, demo_run, live_run
@@ -54,7 +55,7 @@ class Playground(Gtk.ApplicationWindow):
         super().__init__(application=app, title="Gemini Video Playground")
         self.set_default_size(1060, 780)
         self.demo = demo
-        self.store = store if store is not None else (None if demo else CredentialStore())
+        self.store = store if store is not None else (None if demo else ProfileStore())
         self.path = None
         self.result = None
         self.configured = False
@@ -85,6 +86,11 @@ class Playground(Gtk.ApplicationWindow):
         row.append(choose)
         row.append(self.file_label)
         root.append(row)
+        if not demo:
+            root.append(label("Proyecto (administra perfiles en la interfaz WebView)"))
+            self.project = dropdown(["Selecciona un proyecto"])
+            self.project.connect("notify::selected", self.project_changed)
+            root.append(self.project)
         grid = Gtk.Grid(column_spacing=12, row_spacing=6)
         caps = capabilities()
         self.model = dropdown([caps["model"]])
@@ -199,7 +205,36 @@ class Playground(Gtk.ApplicationWindow):
         effective_options(opts)
         return opts
 
+    def project_changed(self, *args):
+        if self.demo or not hasattr(self, '_profile_ids'):
+            return
+        index = self.project.get_selected()
+        try:
+            ident = self._profile_ids[index] if index < len(self._profile_ids) else None
+            self.store.select(ident)
+            self.configured = ident is not None
+            self.key_status.set_text("Proyecto seleccionado." if self.configured else "Selecciona un proyecto.")
+            self.refresh_actions()
+        except (CredentialError, OSError):
+            self.configured = False
+            self.key_status.set_text("No se pudo seleccionar el proyecto.")
+
     def refresh_key(self):
+        if not self.demo:
+            try:
+                data = self.store.list()
+                self._profile_ids = [None] + [p['id'] for p in data['profiles']]
+                self._profile_names = {p['id']: p['name'] for p in data['profiles']}
+                self.project.handler_block_by_func(self.project_changed)
+                self.project.set_model(Gtk.StringList.new(["Selecciona un proyecto"] + [p['name'] for p in data['profiles']]))
+                self.project.set_selected(self._profile_ids.index(data['selected']))
+                self.project.handler_unblock_by_func(self.project_changed)
+                self.configured = data['selected'] is not None
+                self.key_status.set_text("Proyecto seleccionado." if self.configured else "Selecciona un proyecto.")
+            except (CredentialError, OSError):
+                self.configured = False
+                self.key_status.set_text("La configuración de proyectos no está disponible.")
+            return
         if self.demo and self.store is None:
             self.configured = False
             self.key_status.set_text("Acceso simulado · No se requiere clave.")
@@ -249,6 +284,9 @@ class Playground(Gtk.ApplicationWindow):
         dialog.open(self, None, done)
 
     def settings(self, *args):
+        if not self.demo:
+            self.status.set_text("Administra los perfiles en la interfaz WebView principal.")
+            return
         if self.demo and self.store is None:
             self.status.set_text("La simulación no utiliza credenciales.")
             return
@@ -303,7 +341,18 @@ class Playground(Gtk.ApplicationWindow):
         except (ValueError, TypeError):
             self.status.set_text("FPS no válidos. Introduce un número mayor que 0 y hasta 24.")
             return
-        if self.session.start(self.path, self.prompt_text(), opts):
+        dispatch = None
+        project_label = None
+        if not self.demo:
+            ident = self._profile_ids[self.project.get_selected()]
+            try:
+                credential = self.store.load_profile(ident)
+                project_label = self._profile_names[ident]
+            except (CredentialError, OSError, KeyError):
+                self.status.set_text("No se pudo cargar la clave del proyecto seleccionado.")
+                return
+            dispatch = lambda path, prompt, options, progress: live_run(path, prompt, options, progress, credential=credential)
+        if self.session.start(self.path, self.prompt_text(), opts, dispatch=dispatch, project_label=project_label):
             self.result = None
             self.output.get_buffer().set_text("")
             self.metric_text.set_text("Esperando datos de uso.")

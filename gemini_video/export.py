@@ -28,6 +28,7 @@ def metadata(result: Result) -> dict:
     reason = result.finish_reason if result.finish_reason in FINISH_REASONS else "UNKNOWN"
     return {
         "schema_version": 1,
+        "project": result.project_label,
         "options": options,
         "finish_reason": reason,
         "partial": reason == "MAX_TOKENS",

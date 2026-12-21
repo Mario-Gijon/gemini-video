@@ -108,7 +108,7 @@ function modeChanged() {
   if (disabled) byId('fps').value = '';
 }
 function actions() {
-  byId('analyze').disabled = !current || current.busy || !(current.demo || current.configured)
+  byId('analyze').disabled = !current || current.busy || !current.configured
     || !current.filename || !byId('prompt').value.trim();
 }
 function fill(id, values, selected) {
@@ -136,7 +136,13 @@ function apply(state) {
     byId('filename').textContent = state.filename || 'Ningún vídeo seleccionado';
     byId('status').textContent = state.status;
     byId('choose').disabled = state.busy;
-    byId('settings').disabled = state.busy;
+    byId('settings').disabled = false;
+    const edit = byId('edit-project').value;
+    for (const id of ['project', 'edit-project']) {
+      const el = byId(id); const chosen = id === 'project' ? state.selected : edit;
+      el.replaceChildren(new Option('Selecciona un proyecto', ''), ...state.profiles.map(p => new Option(p.name, p.id)));
+      el.value = chosen || '';
+    }
     for (const id of ['model', 'mode', 'thinking', 'resolution', 'prompt']) byId(id).disabled = state.busy;
     byId('fps').disabled = state.busy || byId('mode').value === 'AGENTIC';
     byId('copy').disabled = !state.result;
@@ -194,25 +200,36 @@ byId('choose').addEventListener('click', () => invoke(() => api().choose_video()
 byId('copy').addEventListener('click', () => invoke(() => api().copy_result()));
 byId('save').addEventListener('click', () => invoke(() => api().save_result()));
 const dialog = byId('settings-dialog');
+byId('project').addEventListener('change', async () => {
+  try { await api().profile_action('select', byId('project').value || null, null, null); }
+  catch (_) { byId('status').textContent = 'No se pudo seleccionar el proyecto.'; }
+  revision = -1; await refresh();
+});
 byId('settings').addEventListener('click', () => {
   const demo = current && current.demo;
   byId('key-label').hidden = !!demo;
-  byId('save-key').hidden = !!demo;
-  byId('settings-help').textContent = demo ? 'La simulación no utiliza credenciales.' : 'La clave se guarda de forma privada en este equipo.';
+  byId('replace-key').hidden = !!demo;
+  byId('settings-help').textContent = demo ? 'Usa solo nombres ficticios. No introduzcas claves ni datos reales; la simulación vive solo en memoria.' : 'Copia el nombre manualmente desde AI Studio. La clave se guarda de forma privada en este equipo.';
   byId('key-status').textContent = '';
   dialog.showModal();
 });
 byId('close-settings').addEventListener('click', () => dialog.close());
 dialog.addEventListener('close', () => { byId('key').value = ''; });
-byId('settings-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  const key = byId('key').value;
-  byId('key').value = '';
-  try {
-    if (await api().save_access(key)) { dialog.close(); await refresh(); }
-    else byId('key-status').textContent = 'No se pudo guardar. Revisa el formato y los permisos.';
-  } catch (_) { byId('key-status').textContent = 'No se pudo guardar la clave.'; }
-});
+byId('settings-form').addEventListener('submit', event => event.preventDefault());
+for (const [button, action] of [['add-project','add'], ['rename-project','rename'], ['replace-key','replace'], ['delete-project','delete']]) {
+  byId(button).addEventListener('click', async () => {
+    const id = byId('edit-project').value || null;
+    const name = byId('project-name').value;
+    const key = byId('key').value;
+    byId('key').value = '';
+    if (action === 'delete' && (!id || !window.confirm('¿Eliminar este proyecto y su clave?'))) return;
+    try {
+      const ok = await api().profile_action(action, id, name, current.demo ? null : key);
+      byId('key-status').textContent = ok ? 'Proyecto actualizado.' : 'No se pudo actualizar. Revisa los datos y permisos.';
+      if (ok) { byId('project-name').value = ''; await refresh(); }
+    } catch (_) { byId('key-status').textContent = 'No se pudo actualizar el proyecto.'; }
+  });
+}
 const drop = byId('drop');
 for (const name of ['dragenter', 'dragover']) drop.addEventListener(name, () => drop.classList.add('over'));
 for (const name of ['dragleave', 'drop']) drop.addEventListener(name, () => drop.classList.remove('over'));

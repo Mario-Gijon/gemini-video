@@ -32,6 +32,7 @@ class Result:
     upload_seconds: float
     processing_seconds: float
     cleanup_failed: bool
+    project_label: str | None = None
 
 
 def make_sdk_client(credential: Credential):

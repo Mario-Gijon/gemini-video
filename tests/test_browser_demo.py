@@ -15,6 +15,8 @@ class BrowserDemoTests(unittest.TestCase):
             self.assertFalse(bridge.select('/tmp/video.mp4', 'video/mp4'))
             self.assertFalse(bridge.select('video.mp4', 'application/octet-stream'))
             self.assertTrue(bridge.select('sintetico.mp4', 'video/mp4'))
+            self.assertTrue(bridge.profile_action('add', name='Ejemplo ficticio'))
+            self.assertTrue(bridge.profile_action('select', bridge.state()['profiles'][0]['id']))
             opts = {'model': capabilities()['model'], 'mode': 'AGENTIC', 'thinking': 'HIGH', 'resolution': 'HIGH', 'fps': 2}
             self.assertFalse(bridge.analyze('prompt', opts, 'success'))
             opts['fps'] = None

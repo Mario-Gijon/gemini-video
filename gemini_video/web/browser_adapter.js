@@ -20,7 +20,7 @@
     analyze: (prompt, options) => request('analyze', {prompt, options, scenario: scenario.value}),
     copy_result: async () => { const result = await request('export'); if (!result) return false; await navigator.clipboard.writeText(result.text); return true; },
     save_result: async () => { const result = await request('export'); if (!result) return false; download('resultado-sintetico.md', result.text, 'text/markdown'); download('resultado-sintetico.json', JSON.stringify(result.metadata, null, 2) + '\n', 'application/json'); return true; },
-    save_access: () => Promise.resolve(false)
+    profile_action: (action, id, name) => request('profile', {action, id, name})
   }};
   window.addEventListener('DOMContentLoaded', () => {
     input = document.createElement('input'); input.type = 'file'; input.accept = 'video/*,.mkv,.avi,.wmv,.flv,.3gp'; input.hidden = true;

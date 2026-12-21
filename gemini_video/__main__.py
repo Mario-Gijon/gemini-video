@@ -6,6 +6,7 @@ def main():
     parser = argparse.ArgumentParser(description="Gemini Video Playground")
     parser.add_argument("--offline-demo", action="store_true", help="abrir una simulación sin acceso a la red")
     parser.add_argument("--offline-smoke", action="store_true", help="probar GTK y la simulación y salir")
+    parser.add_argument("--gtk", action="store_true", help="abrir la interfaz GTK heredada")
     parser.add_argument("--webview", action="store_true", help="abrir la interfaz webview")
     parser.add_argument("--webview-demo", action="store_true", help="abrir webview en simulación sin conexión")
     parser.add_argument("--browser-demo", action="store_true", help="simulación sintética local en navegador (desarrollo)")
@@ -15,7 +16,7 @@ def main():
             parser.error("--browser-demo no se combina con otros modos")
         from .browser_demo import run
         return run()
-    if args.webview or args.webview_demo:
+    if not args.gtk and not args.offline_smoke and not args.offline_demo or args.webview or args.webview_demo:
         if args.offline_smoke:
             parser.error("--offline-smoke corresponde a GTK; usa el smoke RV2")
         from .webview_app import run

@@ -7,12 +7,10 @@ from .metrics import estimate_cost, extract_usage
 from .worker import Result, VideoWorker, WorkerError, make_sdk_client
 
 
-def live_run(path, prompt, options, progress):
+def live_run(path, prompt, options, progress, *, credential=None):
     """Called only by an explicit Analyze action in live mode."""
-    try:
-        credential = CredentialStore().load()
-    except CredentialError:
-        raise WorkerError("client_configuration") from None
+    if credential is None:
+        raise WorkerError("client_configuration")
     client = make_sdk_client(credential)
     try:
         return VideoWorker(client, credential).run(path, prompt, options, progress)
@@ -45,7 +43,7 @@ class Session:
         self.on_done = on_done
         self.busy = False
 
-    def start(self, path, prompt, options):
+    def start(self, path, prompt, options, *, dispatch=None, project_label=None):
         if self.busy:
             return False
         self.busy = True
@@ -56,7 +54,10 @@ class Session:
 
         def run():
             try:
-                result = self.dispatch(path, prompt, options, progress)
+                result = (dispatch or self.dispatch)(path, prompt, options, progress)
+                if project_label is not None:
+                    from dataclasses import replace
+                    result = replace(result, project_label=project_label)
             except WorkerError as exc:
                 self.schedule(self._finish, None, (exc.code, exc.cleanup_failed))
             except Exception:

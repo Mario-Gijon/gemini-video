@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json
 import re
+import secrets
 
 from .export import metadata
 from .options import effective_options
@@ -19,6 +20,8 @@ class DemoBridge(Bridge):
     def __init__(self):
         super().__init__(demo=True, dispatch=self._fixture)
         self._scenario = 'success'
+        self._profiles = []
+        self._selected = None
 
     def _fixture(self, path, prompt, options, progress):
         result = demo_run(path, prompt, options, progress)
@@ -27,6 +30,29 @@ class DemoBridge(Bridge):
         if self._scenario == 'partial':
             return replace(result, text='## Respuesta parcial simulada\n\n<script>window.syntheticAttack=1</script>\n\n[enlace](https://example.invalid) ![imagen](https://example.invalid/a)\n', finish_reason='MAX_TOKENS', partial=True)
         return result
+
+    def profile_action(self, action, ident=None, name=None):
+        with self._lock:
+            profile = next ( (p for p in self._profiles if p['id'] == ident), None)
+            if action in ('add', 'rename') and (not isinstance(name, str) or not name.strip()
+                    or len(name) > 100 or any(ord(c) < 32 or ord(c) == 127 for c in name)):
+                return False
+            if action == 'add':
+                self._profiles.append({'id': secrets.token_hex(16), 'name': name.strip()})
+            elif action == 'select' and (ident is None or profile):
+                self._selected = ident
+            elif action == 'rename' and profile:
+                profile['name'] = name.strip()
+            elif action == 'delete' and profile:
+                self._profiles.remove(profile)
+                if self._selected == ident:
+                    self._selected = None
+            else:
+                return False
+            self._configured = self._selected is not None
+            self._access = 'Proyecto ficticio seleccionado.' if self._configured else 'Selecciona un proyecto ficticio.'
+            self._changed()
+            return True
 
     def select(self, name, mime):
         with self._lock:
@@ -45,7 +71,7 @@ class DemoBridge(Bridge):
 
     def analyze(self, prompt, data, scenario):
         with self._lock:
-            if (self._session.busy or not self._path or not isinstance(prompt, str)
+            if (self._session.busy or not self._selected or not self._path or not isinstance(prompt, str)
                     or not prompt.strip() or len(prompt) > 8000
                     or scenario not in ('success', 'partial', 'error')):
                 return False
@@ -59,7 +85,7 @@ class DemoBridge(Bridge):
             self._scenario = scenario
             self._phase = 'starting'
             self._status = 'Iniciando simulación…'
-            if not self._session.start(self._path, prompt, options):
+            if not self._session.start(self._path, prompt, options, project_label=next(p['name'] for p in self._profiles if p['id'] == self._selected)):
                 return False
             self._result = None
             self._changed()
@@ -124,7 +150,7 @@ def make_server():
         def do_POST(self):
             if not self.safe_request(post=True):
                 return self.reply(403)
-            if self.path not in ('/api/state', '/api/select', '/api/analyze', '/api/export'):
+            if self.path not in ('/api/state', '/api/select', '/api/analyze', '/api/export', '/api/profile'):
                 return self.reply(404)
             try:
                 if self.headers.get_all('Content-Length') is None or len(self.headers.get_all('Content-Length')) != 1 or self.headers.get('Transfer-Encoding'):
@@ -141,6 +167,8 @@ def make_server():
                     result = bridge.select(payload['name'], payload['type'])
                 elif self.path == '/api/analyze' and set(payload) == {'prompt', 'options', 'scenario'}:
                     result = bridge.analyze(payload['prompt'], payload['options'], payload['scenario'])
+                elif self.path == '/api/profile' and set(payload) == {'action', 'id', 'name'}:
+                    result = bridge.profile_action(payload['action'], payload['id'], payload['name'])
                 elif self.path == '/api/export' and not payload:
                     result = bridge.export()
                 else:
