@@ -1,0 +1,90 @@
+"""Save a response and allowlisted comparison metadata to a chosen directory."""
+import json
+import math
+import os
+from pathlib import Path
+import re
+import tempfile
+
+from .credentials import Credential
+from .metrics import extract_usage, estimate_cost
+from .options import effective_options
+from .worker import FINISH_REASONS, Result
+
+
+class ExportError(Exception):
+    """Safe export failure."""
+
+
+def metadata(result: Result) -> dict:
+    usage = extract_usage(result.usage)
+    times = {
+        "generation": result.generation_seconds, "total": result.total_seconds,
+        "upload": result.upload_seconds, "processing": result.processing_seconds,
+    }
+    if any(type(t) not in (int, float) or not math.isfinite(t) or t < 0 for t in times.values()):
+        raise ExportError("Invalid timing metadata.")
+    options = effective_options(result.options)
+    reason = result.finish_reason if result.finish_reason in FINISH_REASONS else "UNKNOWN"
+    return {
+        "schema_version": 1,
+        "options": options,
+        "finish_reason": reason,
+        "partial": reason == "MAX_TOKENS",
+        "usage": usage,
+        "cost_estimate": estimate_cost(usage, result.options.model, result.options.mode).as_dict(),
+        "seconds": times,
+        "cleanup_failed": bool(result.cleanup_failed),
+    }
+
+
+def save_result(directory: Path, stem: str, result: Result, credential: Credential, *, overwrite=False):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", stem):
+        raise ExportError("Invalid export name.")
+    directory = Path(directory)
+    destinations = [directory / (stem + ".txt"), directory / (stem + ".json")]
+    try:
+        payloads = [result.text.encode("utf-8"),
+                    (json.dumps(metadata(result), indent=2, ensure_ascii=False) + "\n").encode("utf-8")]
+    except (ValueError, TypeError, UnicodeError):
+        raise ExportError("Invalid export data.") from None
+    if any(credential.redact(data.decode("utf-8")) != data.decode("utf-8") for data in payloads):
+        raise ExportError("Export contains a credential.")
+    temporary = []
+    created = []
+    try:
+        if not directory.is_dir():
+            raise ExportError("Export directory is unavailable.")
+        if not overwrite and any(os.path.lexists(p) for p in destinations):
+            raise ExportError("Export already exists.")
+        if overwrite and any(p.is_symlink() or (p.exists() and not p.is_file()) for p in destinations):
+            raise ExportError("Unsafe export destination.")
+        for data in payloads:
+            fd, name = tempfile.mkstemp(prefix=".gemini-export-", dir=directory)
+            temporary.append(Path(name))
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        for temp, dest in zip(temporary, destinations):
+            if overwrite:
+                os.replace(temp, dest)
+            else:
+                # A hard link publishes without replacing a concurrently created file.
+                os.link(temp, dest)
+                created.append(dest)
+        return tuple(destinations)
+    except OSError:
+        if not overwrite:
+            for dest in created:
+                try:
+                    dest.unlink()
+                except OSError:
+                    pass
+        raise ExportError("Export could not be saved.") from None
+    finally:
+        for temp in temporary:
+            try:
+                temp.unlink()
+            except FileNotFoundError:
+                pass
