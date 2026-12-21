@@ -48,4 +48,4 @@ For a manual visual check, open `--offline-demo` in an authorized desktop sessio
 La interfaz alternativa se abre con
 `.venv/bin/python -m gemini_video --webview-demo` para una simulación offline,
 o `--webview` para el modo normal. GTK 4 sigue siendo la opción predeterminada.
-Consulta RV2 (validation evidence kept outside the public repository) para pruebas, captura y lanzador paralelo.
+Consulta RV2 (validation evidence kept outside the public repository) para pruebas y QA-02 (validation evidence kept outside the public repository) para el lanzador local y su restauración.
