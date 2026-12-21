@@ -1,0 +1,164 @@
+"""Explicit loopback-only synthetic browser harness. Never used by native launchers."""
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import json
+import re
+
+from .export import metadata
+from .options import effective_options
+from .session import demo_run
+from .web_bridge import Bridge, VIDEO_SUFFIXES, parse_options
+from .webview_app import html_document
+from .worker import WorkerError
+
+MAX_BODY = 16384
+
+
+class DemoBridge(Bridge):
+    def __init__(self):
+        super().__init__(demo=True, dispatch=self._fixture)
+        self._scenario = 'success'
+
+    def _fixture(self, path, prompt, options, progress):
+        result = demo_run(path, prompt, options, progress)
+        if self._scenario == 'error':
+            raise WorkerError('worker_failed')
+        if self._scenario == 'partial':
+            return replace(result, text='## Respuesta parcial simulada\n\n<script>window.syntheticAttack=1</script>\n\n[enlace](https://example.invalid) ![imagen](https://example.invalid/a)\n', finish_reason='MAX_TOKENS', partial=True)
+        return result
+
+    def select(self, name, mime):
+        with self._lock:
+            if self._session.busy:
+                return False
+            valid = (isinstance(name, str) and 0 < len(name) <= 255 and
+                     not any(c in name for c in ('/', '\\', '\x00')) and
+                     not any(ord(c) < 32 or ord(c) == 127 for c in name) and
+                     Path(name).suffix.lower() in VIDEO_SUFFIXES and
+                     isinstance(mime, str) and len(mime) <= 100 and
+                     (not mime or re.fullmatch(r'video/[a-zA-Z0-9.+-]+', mime)))
+            self._path = Path(name) if valid else None
+            self._status = 'Vídeo simulado seleccionado.' if valid else 'Selecciona un vídeo compatible.'
+            self._changed()
+            return bool(valid)
+
+    def analyze(self, prompt, data, scenario):
+        with self._lock:
+            if (self._session.busy or not self._path or not isinstance(prompt, str)
+                    or not prompt.strip() or len(prompt) > 8000
+                    or scenario not in ('success', 'partial', 'error')):
+                return False
+            try:
+                options = parse_options(data)
+                effective_options(options)
+            except (ValueError, TypeError, KeyError):
+                self._status = 'Opciones no válidas. Revisa los valores.'
+                self._changed()
+                return False
+            self._scenario = scenario
+            self._phase = 'starting'
+            self._status = 'Iniciando simulación…'
+            if not self._session.start(self._path, prompt, options):
+                return False
+            self._result = None
+            self._changed()
+            return True
+
+    def export(self):
+        with self._lock:
+            if not self._result:
+                return None
+            return {'text': self._result.text, 'metadata': metadata(self._result)}
+
+
+def browser_document():
+    doc = html_document()
+    doc = doc.replace("connect-src 'none'", "connect-src 'self'")
+    doc = doc.replace("script-src 'unsafe-eval'", "script-src 'self'")
+    return doc.replace('<script>', '<script src="/adapter.js"></script>\n<script>', 1).encode('utf-8')
+
+
+def make_server():
+    bridge = DemoBridge()
+    adapter = (Path(__file__).parent / 'web' / 'browser_adapter.js').read_bytes()
+    document = browser_document()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, format, *args):
+            pass
+
+        def safe_request(self, *, post=False):
+            host = f'127.0.0.1:{self.server.server_port}'
+            origin = f'http://{host}'
+            if (self.headers.get_all('Host') != [host] or
+                (post and self.headers.get_all('Origin') != [origin]) or
+                (not post and self.headers.get_all('Origin') not in (None, [origin])) or
+                self.headers.get('Sec-Fetch-Site', 'none') not in ('none', 'same-origin')):
+                return False
+            return True
+
+        def reply(self, status, data=b'', kind='text/plain; charset=utf-8'):
+            self.send_response(status)
+            self.send_header('Content-Type', kind)
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.wfile.write(data)
+            self.close_connection = True
+
+        def do_GET(self):
+            if not self.safe_request():
+                return self.reply(403)
+            if self.path == '/':
+                return self.reply(200, document, 'text/html; charset=utf-8')
+            if self.path == '/adapter.js':
+                return self.reply(200, adapter, 'text/javascript; charset=utf-8')
+            return self.reply(404)
+
+        def do_POST(self):
+            if not self.safe_request(post=True):
+                return self.reply(403)
+            if self.path not in ('/api/state', '/api/select', '/api/analyze', '/api/export'):
+                return self.reply(404)
+            try:
+                if self.headers.get_all('Content-Length') is None or len(self.headers.get_all('Content-Length')) != 1 or self.headers.get('Transfer-Encoding'):
+                    raise ValueError()
+                length = int(self.headers['Content-Length'])
+                if length < 0 or length > MAX_BODY or self.headers.get('Content-Type') != 'application/json':
+                    raise ValueError()
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError()
+                if self.path == '/api/state' and not payload:
+                    result = bridge.state()
+                elif self.path == '/api/select' and set(payload) == {'name', 'type'}:
+                    result = bridge.select(payload['name'], payload['type'])
+                elif self.path == '/api/analyze' and set(payload) == {'prompt', 'options', 'scenario'}:
+                    result = bridge.analyze(payload['prompt'], payload['options'], payload['scenario'])
+                elif self.path == '/api/export' and not payload:
+                    result = bridge.export()
+                else:
+                    raise ValueError()
+            except (ValueError, TypeError, UnicodeError, json.JSONDecodeError):
+                return self.reply(400)
+            return self.reply(200, json.dumps(result, ensure_ascii=False, allow_nan=False).encode(), 'application/json; charset=utf-8')
+
+    return ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+
+
+def run():
+    server = make_server()
+    print(f'Simulación sintética local: http://127.0.0.1:{server.server_port}/ (Ctrl-C para terminar)', flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0

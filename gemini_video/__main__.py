@@ -8,7 +8,13 @@ def main():
     parser.add_argument("--offline-smoke", action="store_true", help="probar GTK y la simulación y salir")
     parser.add_argument("--webview", action="store_true", help="abrir la interfaz webview")
     parser.add_argument("--webview-demo", action="store_true", help="abrir webview en simulación sin conexión")
+    parser.add_argument("--browser-demo", action="store_true", help="simulación sintética local en navegador (desarrollo)")
     args = parser.parse_args()
+    if args.browser_demo:
+        if args.offline_demo or args.offline_smoke or args.webview or args.webview_demo:
+            parser.error("--browser-demo no se combina con otros modos")
+        from .browser_demo import run
+        return run()
     if args.webview or args.webview_demo:
         if args.offline_smoke:
             parser.error("--offline-smoke corresponde a GTK; usa el smoke RV2")

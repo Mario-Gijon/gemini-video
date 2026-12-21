@@ -1,0 +1,40 @@
+/* Explicitly loaded only by --browser-demo. File bytes never leave the browser. */
+'use strict';
+(() => {
+  const request = async (route, body = {}) => {
+    const response = await fetch('/api/' + route, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), credentials: 'omit'});
+    if (!response.ok) throw new Error('Demo request failed');
+    return response.json();
+  };
+  let input, scenario;
+  const select = file => request('select', {name: file ? file.name : '', type: file ? file.type : ''});
+  const download = (name, content, type) => {
+    const url = URL.createObjectURL(new Blob([content], {type}));
+    const link = document.createElement('a');
+    link.href = url; link.download = name; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  window.pywebview = {api: {
+    state: () => request('state'),
+    choose_video: () => { input.click(); return Promise.resolve(true); },
+    analyze: (prompt, options) => request('analyze', {prompt, options, scenario: scenario.value}),
+    copy_result: async () => { const result = await request('export'); if (!result) return false; await navigator.clipboard.writeText(result.text); return true; },
+    save_result: async () => { const result = await request('export'); if (!result) return false; download('resultado-sintetico.md', result.text, 'text/markdown'); download('resultado-sintetico.json', JSON.stringify(result.metadata, null, 2) + '\n', 'application/json'); return true; },
+    save_access: () => Promise.resolve(false)
+  }};
+  window.addEventListener('DOMContentLoaded', () => {
+    input = document.createElement('input'); input.type = 'file'; input.accept = 'video/*,.mkv,.avi,.wmv,.flv,.3gp'; input.hidden = true;
+    document.body.append(input);
+    input.addEventListener('change', async () => { await select(input.files[0]); input.value = ''; });
+    const label = document.createElement('label'); label.textContent = 'Escenario sintético';
+    scenario = document.createElement('select'); scenario.id = 'scenario';
+    for (const [value, text] of [['success', 'Éxito'], ['partial', 'Respuesta parcial'], ['error', 'Error']]) {
+      const option = document.createElement('option'); option.value = value; option.textContent = text; scenario.append(option);
+    }
+    label.append(scenario); document.querySelector('.fields').append(label);
+    document.getElementById('demo').textContent = 'DEMOSTRACIÓN SINTÉTICA · Solo se usa el nombre y tipo del archivo';
+    const drop = document.getElementById('drop');
+    drop.addEventListener('drop', async event => { event.preventDefault(); await select(event.dataTransfer.files.length === 1 ? event.dataTransfer.files[0] : null); });
+    window.dispatchEvent(new Event('pywebviewready'));
+  });
+})();

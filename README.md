@@ -49,3 +49,7 @@ La interfaz alternativa se abre con
 `.venv/bin/python -m gemini_video --webview-demo` para una simulación offline,
 o `--webview` para el modo normal. GTK 4 sigue siendo la opción predeterminada.
 Consulta RV2 (validation evidence kept outside the public repository) para pruebas y QA-02 (validation evidence kept outside the public repository) para el lanzador local y su restauración.
+
+## Browser QA demo (development only)
+
+The explicit local synthetic browser harness is started with `.venv/bin/python -m gemini_video --browser-demo`. It binds only to an ephemeral `127.0.0.1` port and stops with Ctrl-C. It uses no credentials, uploads no video bytes, and never contacts Gemini. See synthetic QA evidence and reproducible commands (validation evidence kept outside the public repository).
