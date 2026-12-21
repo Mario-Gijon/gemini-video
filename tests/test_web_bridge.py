@@ -1,0 +1,105 @@
+"""Offline checks for the webview boundary."""
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import time
+import unittest
+from unittest.mock import patch
+
+from gemini_video.web_bridge import Bridge, parse_options, video_path
+from gemini_video.session import demo_run
+
+OPTIONS = dict(model="gemini-helium", mode="AGENTIC", thinking="HIGH", resolution="HIGH", fps=None)
+
+
+class BridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.video = Path(self.temp.name) / "vídeo.mp4"
+        self.video.write_bytes(b"fixture")
+
+    def test_only_native_selection_and_single_file_drop(self):
+        bridge = Bridge(demo=True)
+        self.assertIsNone(video_path("relative.mp4"))
+        self.assertIsNone(video_path(str(self.video.parent)))
+        bridge._drop({"dataTransfer": {"files": [{"name": "vídeo.mp4"}]}})
+        self.assertIsNone(bridge.state()["filename"])
+        bridge._drop({"dataTransfer": {"files": [{"pywebviewFullPath": str(self.video)}]}})
+        self.assertEqual(bridge.state()["filename"], self.video.name)
+        self.assertNotIn(str(self.video), repr(bridge.state()))
+        bridge._drop({"dataTransfer": {"files": [{}, {}]}})
+        self.assertEqual(bridge.state()["filename"], self.video.name)
+
+    def test_options_are_validated_in_python(self):
+        self.assertIsNone(parse_options(OPTIONS).fps)
+        for data in ({**OPTIONS, "fps": 2}, {**OPTIONS, "mode": "STATIC", "fps": float("nan")},
+                     {**OPTIONS, "mode": "STATIC", "fps": True}, {**OPTIONS, "path": "/tmp/x"},
+                     {**OPTIONS, "model": "other"}):
+            with self.assertRaises((ValueError, TypeError)):
+                parse_options(data)
+        self.assertEqual(parse_options({**OPTIONS, "mode": "STATIC", "fps": 2}).fps, 2)
+
+    def test_demo_single_flight_and_partial(self):
+        release = Event()
+        def dispatch(*args):
+            release.wait(5)
+            return replace(demo_run(*args), partial=True, finish_reason="MAX_TOKENS")
+        with patch("gemini_video.web_bridge.CredentialStore", side_effect=AssertionError):
+            bridge = Bridge(demo=True, dispatch=dispatch)
+            self.assertFalse(bridge.save_access("FAKE"))
+            self.assertFalse(bridge.analyze("test", OPTIONS))
+            bridge._select(str(self.video))
+            self.assertTrue(bridge.analyze("test", OPTIONS))
+            self.assertFalse(bridge.analyze("test", OPTIONS))
+            release.set()
+            deadline = time.monotonic() + 5
+            while bridge.state()["busy"] and time.monotonic() < deadline:
+                time.sleep(.02)
+            result = bridge.state()["result"]
+            self.assertTrue(result["partial"])
+            self.assertIn("Estimación parcial", result["metrics"])
+
+    def test_no_save_or_copy_without_result(self):
+        bridge = Bridge(demo=True)
+        self.assertFalse(bridge.save_result())
+        self.assertFalse(bridge.copy_result())
+
+    def test_native_save_confirmation_and_sidecar(self):
+        bridge = Bridge(demo=True)
+        from gemini_video.options import Options
+        with patch("gemini_video.session.time.sleep"):
+            bridge._result = demo_run(self.video, "fixture", Options(), lambda stage: None)
+        target = self.video.parent / "salida.md"
+        class Dialog:
+            confirmed = False
+            def create_file_dialog(self, *args, **kwargs):
+                return (str(target),)
+            def create_confirmation_dialog(self, *args):
+                return self.confirmed
+        dialog = Dialog()
+        bridge._attach(dialog)
+        self.assertTrue(bridge.save_result())
+        self.assertTrue(target.with_suffix(".json").is_file())
+        target.write_text("original")
+        self.assertFalse(bridge.save_result())
+        self.assertEqual(target.read_text(), "original")
+        dialog.confirmed = True
+        self.assertTrue(bridge.save_result())
+        self.assertIn("simulado", target.read_text())
+
+    def test_access_uses_only_injected_store(self):
+        class Store:
+            configured = False
+            def is_configured(self):
+                return self.configured
+            def save(self, credential):
+                self.configured = True
+        store = Store()
+        bridge = Bridge(store=store, dispatch=lambda *args: None)
+        self.assertFalse(bridge.state()["configured"])
+        self.assertFalse(bridge.save_access("invalid key"))
+        self.assertTrue(bridge.save_access("FAKE_TEST_KEY"))
+        self.assertTrue(bridge.state()["configured"])
+        self.assertNotIn("FAKE_TEST_KEY", repr(bridge.state()))

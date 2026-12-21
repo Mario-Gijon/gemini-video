@@ -1,0 +1,49 @@
+"""Shared interface messages and usage formatting."""
+from .metrics import TARIFF
+
+ERRORS = {
+    "client_configuration": "No se pudo cargar la configuración de acceso.",
+    "access_rejected": "Gemini rechazó el acceso. Revisa la clave y los permisos del proyecto.",
+    "invalid_options": "Las opciones seleccionadas no son válidas.",
+    "invalid_input": "Selecciona un vídeo local y escribe una instrucción.",
+    "upload_failed": "No se pudo subir el vídeo.",
+    "invalid_upload": "La subida devolvió una respuesta inesperada.",
+    "processing_failed": "No se pudo consultar el procesamiento.",
+    "file_processing_failed": "El servicio no pudo procesar el vídeo.",
+    "processing_timeout": "Se agotó el tiempo de procesamiento.",
+    "invalid_active_file": "El archivo procesado no es válido.",
+    "generation_failed": "No se pudo generar la respuesta.",
+}
+REASONS = {
+    "No matching tariff for the effective model and tier.": "No hay tarifa para el modelo y nivel efectivos.",
+    "Output and thinking counts are both required for the combined output estimate.": "Faltan los tokens de salida o de pensamiento.",
+    "Agentic or automatic input, tool and cache partitions cannot be reconciled safely.": "No se puede separar con seguridad la entrada, las herramientas y la caché en este modo.",
+    "Unknown processing mode.": "Modo de procesamiento desconocido.",
+    "A complete input/cache partition with zero tool tokens is unavailable.": "Faltan datos suficientes para separar entrada y caché sin herramientas.",
+    "Cached tokens exceed the reported prompt partition.": "La caché supera la entrada declarada.",
+    "Reported total is smaller than output and thinking.": "El total declarado es inferior a la salida y el pensamiento.",
+    "Reported total does not match the known token partition.": "El total declarado no coincide con los componentes conocidos.",
+}
+
+
+def format_metrics(result):
+    usage = result.usage
+    def number(key):
+        value = usage.get(key)
+        return str(value) if value is not None else "Sin dato"
+    lines = [f"Total · {number('total_token_count')}",
+             f"Entrada · {number('prompt_token_count')}",
+             f"Caché · {number('cached_content_token_count')}",
+             f"Herramientas · {number('tool_use_prompt_token_count')}",
+             f"Pensamiento · {number('thoughts_token_count')}",
+             f"Salida · {number('candidates_token_count')}",
+             f"Tiempo total · {result.total_seconds:.2f} s",
+             f"Subida · {result.upload_seconds:.2f} s",
+             f"Procesamiento · {result.processing_seconds:.2f} s",
+             f"Generación · {result.generation_seconds:.2f} s"]
+    estimate = result.estimate.as_dict()
+    status = {"complete": "completa", "partial": "parcial", "unavailable": "no disponible"}[estimate["status"]]
+    lines.append("Estimación " + status + (f" · {estimate['estimated_usd']} USD" if estimate["estimated_usd"] is not None else ""))
+    lines.extend(REASONS.get(r, "Datos insuficientes para la estimación.") for r in estimate["reasons"])
+    lines.extend(["Cargo real sin verificar.", f"Tarifa Standard · {TARIFF['snapshot_date']}", TARIFF["source"]])
+    return "\n".join(lines)

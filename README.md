@@ -42,3 +42,10 @@ For a manual visual check, open `--offline-demo` in an authorized desktop sessio
 - Reported counts remain unavailable when absent. Standard tariff estimates use the H1 snapshot dated 2026-12-21, with source and date shown in the UI and metadata. AGENTIC and AUTO input partitions cannot be reconciled safely. Estimates may be partial or unavailable. Actual charges are unverified.
 - The response and JSON are published individually. An I/O failure during an authorized overwrite can leave a mixed pair. Export errors are reported without raw exception text.
 - The live SDK path, authentication, upload, generation, remote cleanup and billing have not been tested. No network calls, uploads, key validation or billing checks were performed during H2.
+
+## WebView RV2
+
+La interfaz alternativa se abre con
+`.venv/bin/python -m gemini_video --webview-demo` para una simulación offline,
+o `--webview` para el modo normal. GTK 4 sigue siendo la opción predeterminada.
+Consulta RV2 (validation evidence kept outside the public repository) para pruebas, captura y lanzador paralelo.

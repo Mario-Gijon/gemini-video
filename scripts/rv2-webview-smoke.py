@@ -1,0 +1,205 @@
+"""Isolated, offline WebKit integration check. Optional --capture writes a UI-only PNG."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+
+def isolated(capture, wayland=False):
+    with tempfile.TemporaryDirectory(prefix="gv-rv2-", ignore_cleanup_errors=True) as tmp:
+        base = Path(tmp)
+        runtime = base / "runtime"
+        runtime.mkdir(mode=0o700)
+        fixture = base / "vídeo de prueba.mp4"
+        fixture.write_bytes(b"offline fixture")
+        env = {"PATH": "/usr/bin:/bin", "HOME": tmp, "LANG": "C.UTF-8",
+               "GDK_BACKEND": "x11", "XDG_RUNTIME_DIR": str(runtime),
+               "XDG_CONFIG_HOME": str(base / "config"), "XDG_CACHE_HOME": str(base / "cache"),
+               "XDG_DATA_HOME": str(base / "data"), "GSETTINGS_BACKEND": "memory",
+               "GIO_USE_VFS": "local", "NO_AT_BRIDGE": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+        inner = ["dbus-run-session", "--", sys.executable,
+                 str(Path(__file__).resolve()), "--inside", str(fixture)]
+        if capture:
+            inner.append("--capture")
+        if not wayland:
+            return subprocess.run(["xvfb-run", "-a", *inner], cwd=ROOT, env=env, timeout=100).returncode
+        config = base / "sway.conf"
+        config.write_text('output * mode 1400x900\nfor_window [title="Gemini Video Playground"] floating enable\n')
+        env.update(GDK_BACKEND="wayland", WLR_BACKENDS="headless", WLR_RENDERER="pixman",
+                   WLR_LIBINPUT_NO_DEVICES="1")
+        with (base / "sway.log").open("w") as log:
+            compositor = subprocess.Popen(["sway", "--unsupported-gpu", "-c", str(config)],
+                                          env=env, stdout=log, stderr=log)
+            try:
+                deadline = time.monotonic() + 12
+                while time.monotonic() < deadline and compositor.poll() is None:
+                    sockets = [p for p in runtime.glob("wayland-*") if not p.name.endswith(".lock")]
+                    if sockets:
+                        env["WAYLAND_DISPLAY"] = sockets[0].name
+                        return subprocess.run(inner, cwd=ROOT, env=env, timeout=100).returncode
+                    time.sleep(.1)
+                print("Sway headless no inició.", (base / "sway.log").read_text()[-1500:])
+                return 1
+            finally:
+                compositor.terminate()
+                try:
+                    compositor.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    compositor.kill()
+                    compositor.wait()
+
+
+def inside(fixture, capture):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk
+    from unittest.mock import patch
+    from gemini_video import __main__, webview_app
+
+    window = bridge = None
+    outcome = {"ok": False}
+
+    def wait_for(check, description, timeout=15):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            value = check()
+            if value:
+                return value
+            time.sleep(.1)
+        raise TimeoutError(description)
+
+    def js(code):
+        return window.evaluate_js(code)
+
+    def automate_dialog(action, filename):
+        def tick():
+            for dialog in Gtk.Window.list_toplevels():
+                if isinstance(dialog, Gtk.FileChooserDialog) and dialog.get_visible():
+                    if action == "open":
+                        dialog.set_filename(str(filename))
+                        if dialog.get_filename() != str(filename):
+                            return True
+                    else:
+                        dialog.set_current_folder(str(filename.parent))
+                        dialog.set_current_name(filename.name)
+                    dialog.response(Gtk.ResponseType.OK)
+                    return False
+            return True
+        GLib.timeout_add(200, tick)
+
+    def screenshot():
+        from webview.platforms.gtk import BrowserView
+        from threading import Event
+        done = Event()
+        error = []
+        destination = ROOT / "docs" / "rv2-playground.png"
+        def start():
+            try:
+                view = BrowserView.instances[window.uid].webview
+                def finish(obj, response):
+                    try:
+                        surface = obj.get_snapshot_finish(response)
+                        surface.write_to_png(str(destination))
+                        destination.chmod(0o644)
+                    except Exception as exc:
+                        error.append(exc)
+                    finally:
+                        done.set()
+                from gi.repository import WebKit2
+                view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions.NONE, None, finish)
+            except Exception as exc:
+                error.append(exc)
+                done.set()
+            return False
+        GLib.idle_add(start)
+        if not done.wait(15) or error:
+            raise RuntimeError("WebKit snapshot unavailable")
+        print("WebKit viewport snapshot: PASS", flush=True)
+
+    def run_checks(test_window, test_bridge):
+        nonlocal window, bridge
+        window, bridge = test_window, test_bridge
+        try:
+            wait_for(lambda: window.events.loaded.is_set(), "load")
+            wait_for(lambda: js("!!document.getElementById('mode').options.length"), "bridge")
+            assert js("Object.keys(window.pywebview.api).sort().join(',') === 'analyze,choose_video,copy_result,save_access,save_result,state'")
+            from webview.dom import _dnd_state
+            wait_for(lambda: _dnd_state["num_listeners"] > 0, "native drop registration")
+            assert js("document.getElementById('fps').disabled")
+            js("document.getElementById('collapse').click(); true")
+            assert js("document.getElementById('shell').classList.contains('collapsed')")
+            js("document.getElementById('collapse').click(); document.getElementById('choose').focus(); true")
+            assert js("document.activeElement.id === 'choose'")
+            js("document.getElementById('mode').value='STATIC'; document.getElementById('mode').dispatchEvent(new Event('change')); document.getElementById('fps').value='2'; true")
+            assert js("!document.getElementById('fps').disabled")
+            js("document.getElementById('mode').value='AGENTIC'; document.getElementById('mode').dispatchEvent(new Event('change')); true")
+            assert js("document.getElementById('fps').disabled && !document.getElementById('fps').value")
+            js("document.getElementById('settings').click(); true")
+            assert js("document.getElementById('settings-dialog').open")
+            js("document.getElementById('settings-dialog').dispatchEvent(new Event('close')); document.getElementById('close-settings').click(); true")
+            automate_dialog("open", fixture)
+            js("document.getElementById('choose').click(); true")
+            wait_for(lambda: bridge.state()["filename"] == fixture.name, "native open")
+            js("document.getElementById('prompt').value='Describe la escena'; document.getElementById('prompt').dispatchEvent(new Event('input')); true")
+            wait_for(lambda: js("!document.getElementById('analyze').disabled"), "action enabled")
+            js("document.getElementById('prompt').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true})); true")
+            wait_for(lambda: bridge.state()["result"], "demo result")
+            wait_for(lambda: js("!!document.querySelector('#output h2')"), "markdown")
+            assert js("document.getElementById('metrics').textContent.includes('Estimación parcial')")
+            # Exercise the actual renderer with hostile Markdown, then restore the demo result.
+            js("renderMarkdown('<script>window.pwned=1</script>\\n<img src=x onerror=alert(1)>\\n![x](https://example.invalid/x)\\n[link](javascript:alert(1))'); true")
+            assert js("!document.querySelector('#output script, #output img, #output a') && !window.pwned")
+            js("renderMarkdown('## Prueba\\n| A | B |\\n| --- | --- |\\n| **uno** | dos |'); true")
+            assert js("!!document.querySelector('#output table td strong')")
+            js("apply({...current, revision: current.revision+10000, result: {...current.result, partial: true}}); true")
+            assert js("!document.getElementById('warning').hidden && document.getElementById('warning').textContent.includes('MAX_TOKENS')")
+            js("renderMarkdown(current.result.text); true")
+            for width, height, columns in [(480, 540, 1), (1180, 800, 2), (760, 640, 1), (1180, 800, 2)]:
+                window.resize(width, height)
+                def measured():
+                    data = js("({w:innerWidth,h:innerHeight,columns:getComputedStyle(document.getElementById('panes')).gridTemplateColumns.split(' ').length,scroll:document.documentElement.scrollWidth,workspace:document.querySelector('.workspace').scrollWidth,client:document.querySelector('.workspace').clientWidth})")
+                    if data and abs(data["w"] - width) <= 24 and data["columns"] == columns:
+                        assert data["scroll"] <= data["w"] + 1 and data["workspace"] <= data["client"] + 1, data
+                        return data
+                data = wait_for(measured, f"resize {width}")
+                if width <= 1000:
+                    assert js("document.getElementById('shell').classList.contains('collapsed')")
+                print(f"Viewport {width}x{height}: PASS {data}", flush=True)
+            js("document.getElementById('copy').click(); true")
+            wait_for(lambda: bridge.state()["status"] == "Resultado copiado.", "copy")
+            output = fixture.parent / "resultado.md"
+            automate_dialog("save", output)
+            js("document.getElementById('save').click(); true")
+            wait_for(lambda: output.exists() and output.with_suffix(".json").exists(), "native save")
+            assert "simulado" in output.read_text()
+            assert '"schema_version": 1' in output.with_suffix(".json").read_text()
+            if capture:
+                screenshot()
+            outcome["ok"] = True
+            print("Webview offline: PASS (native dialogs, keyboard shortcut, safe Markdown, copy, export)", flush=True)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            window.destroy()
+
+    original_run = webview_app.run
+    with patch.object(webview_app, "run", side_effect=lambda **kwargs: original_run(_test=run_checks, **kwargs)), \
+            patch.object(sys, "argv", ["gemini_video", "--webview-demo"]):
+        __main__.main()
+    return 0 if outcome["ok"] else 1
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--inside", type=Path)
+    parser.add_argument("--capture", action="store_true")
+    parser.add_argument("--wayland", action="store_true")
+    args = parser.parse_args()
+    raise SystemExit(inside(args.inside, args.capture) if args.inside else isolated(args.capture, args.wayland))
