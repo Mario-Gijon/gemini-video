@@ -104,6 +104,18 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "upload_failed")
         self.assertEqual(len(client.calls), 1)
 
+    def test_access_error_is_reported_without_provider_details(self):
+        client = FakeClient(self.clock)
+        def rejected(**_):
+            error = RuntimeError("private credential")
+            error.code = 400
+            error.details = {"error": {"details": [{"reason": "API_KEY_INVALID", "private": "do not show"}]}}
+            raise error
+        client.files.upload = rejected
+        with self.assertRaises(WorkerError) as caught:
+            self.worker(client).run(self.path, "prompt")
+        self.assertEqual(str(caught.exception), "access_rejected")
+
     def test_timeout_and_failed_state_cleanup(self):
         client = FakeClient(self.clock, states=("PROCESSING", "PROCESSING"))
         with self.assertRaises(WorkerError) as caught:

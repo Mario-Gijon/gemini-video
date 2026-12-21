@@ -15,7 +15,7 @@ class MetricsTests(unittest.TestCase):
     def test_static_disjoint_cache(self):
         usage = extract_usage({"prompt_token_count": 1000, "cached_content_token_count": 400,
                                "tool_use_prompt_token_count": 0, "candidates_token_count": 100,
-                               "thoughts_token_count": 200, "total_token_count": 999999})
+                               "thoughts_token_count": 200, "total_token_count": 1300})
         estimate = estimate_cost(usage, "gemini-helium", "STATIC")
         self.assertEqual(estimate.status, "complete")
         self.assertEqual(estimate.components["uncached_input"], Decimal("0.000900"))
@@ -37,3 +37,13 @@ class MetricsTests(unittest.TestCase):
         usage = extract_usage({"service_tier": "flex", "candidates_token_count": 2, "thoughts_token_count": 3})
         self.assertEqual(estimate_cost(usage, "gemini-helium", "STATIC").status, "unavailable")
         self.assertEqual(estimate_cost({}, "other", "STATIC").status, "unavailable")
+
+    def test_inconsistent_total_never_complete(self):
+        usage = extract_usage({"prompt_token_count": 1000, "cached_content_token_count": 400,
+                               "tool_use_prompt_token_count": 0, "candidates_token_count": 100,
+                               "thoughts_token_count": 200, "total_token_count": 1400})
+        estimate = estimate_cost(usage, "gemini-helium", "STATIC")
+        self.assertEqual(estimate.status, "partial")
+        self.assertEqual(set(estimate.components), {"output_including_thinking"})
+        usage["total_token_count"] = 20
+        self.assertEqual(estimate_cost(usage, "gemini-helium", "STATIC").status, "unavailable")

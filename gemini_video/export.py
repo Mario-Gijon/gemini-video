@@ -38,17 +38,18 @@ def metadata(result: Result) -> dict:
     }
 
 
-def save_result(directory: Path, stem: str, result: Result, credential: Credential, *, overwrite=False):
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", stem):
+def save_result(directory: Path, stem: str, result: Result, credential: Credential | None = None, *, overwrite=False, extension="txt"):
+    if (not isinstance(stem, str) or not stem or stem in {".", ".."} or len(stem.encode("utf-8")) > 240
+            or any(c in stem for c in ("/", "\\", "\0")) or extension not in {"txt", "md"}):
         raise ExportError("Invalid export name.")
     directory = Path(directory)
-    destinations = [directory / (stem + ".txt"), directory / (stem + ".json")]
+    destinations = [directory / (stem + "." + extension), directory / (stem + ".json")]
     try:
         payloads = [result.text.encode("utf-8"),
                     (json.dumps(metadata(result), indent=2, ensure_ascii=False) + "\n").encode("utf-8")]
     except (ValueError, TypeError, UnicodeError):
         raise ExportError("Invalid export data.") from None
-    if any(credential.redact(data.decode("utf-8")) != data.decode("utf-8") for data in payloads):
+    if credential and any(credential.redact(data.decode("utf-8")) != data.decode("utf-8") for data in payloads):
         raise ExportError("Export contains a credential.")
     temporary = []
     created = []

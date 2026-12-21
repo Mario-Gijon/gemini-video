@@ -78,3 +78,10 @@ class CredentialTests(unittest.TestCase):
             self.store.save(self.key)
         with self.assertRaises(CredentialError):
             Credential("bad\nvalue")
+
+    def test_status_and_replacement_do_not_read_existing_key(self):
+        self.assertFalse(self.store.is_configured())
+        self.store.save(self.key)
+        with patch.object(CredentialStore, "_read", side_effect=AssertionError("unexpected read")):
+            self.assertTrue(self.store.is_configured())
+            self.store.save(Credential("FAKE_NEW_KEY"))

@@ -100,5 +100,13 @@ def estimate_cost(usage: dict, model: str, mode: str, tier: str = "standard") ->
     else:
         components["uncached_input"] = (prompt - cached) * rate["input"]
         components["cache_read"] = cached * rate["cache_read"]
+    total = usage.get("total_token_count")
+    if total is not None and output is not None and thoughts is not None:
+        if total < output + thoughts:
+            return Estimate("unavailable", {}, ("Reported total is smaller than output and thinking.",))
+        if mode == "STATIC" and prompt is not None and tools == 0 and total != prompt + output + thoughts:
+            components.pop("uncached_input", None)
+            components.pop("cache_read", None)
+            reasons.append("Reported total does not match the known token partition.")
     status = "complete" if not reasons else "partial" if components else "unavailable"
     return Estimate(status, components, tuple(reasons))

@@ -1,0 +1,76 @@
+"""Single-flight dispatch and explicit live boundary for the GTK interface."""
+from threading import Thread
+import time
+
+from .credentials import CredentialError, CredentialStore
+from .metrics import estimate_cost, extract_usage
+from .worker import Result, VideoWorker, WorkerError, make_sdk_client
+
+
+def live_run(path, prompt, options, progress):
+    """Called only by an explicit Analyze action in live mode."""
+    try:
+        credential = CredentialStore().load()
+    except CredentialError:
+        raise WorkerError("client_configuration") from None
+    client = make_sdk_client(credential)
+    try:
+        return VideoWorker(client, credential).run(path, prompt, options, progress)
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+def demo_run(path, prompt, options, progress):
+    """Fixed simulation. Does not access credentials, SDK or network."""
+    for stage in ("uploading", "processing", "generating"):
+        progress(stage)
+        time.sleep(0.12)
+    usage = extract_usage({"prompt_token_count": 120, "cached_content_token_count": 0,
+                           "tool_use_prompt_token_count": 0, "candidates_token_count": 45,
+                           "thoughts_token_count": 15, "total_token_count": 180})
+    return Result("## Resultado simulado\n\nEl vídeo contiene una escena de ejemplo.\n",
+                  "STOP", False, options, usage, estimate_cost(usage, options.model, options.mode),
+                  0.12, 0.36, 0.12, 0.12, False)
+
+
+class Session:
+    """All state transitions occur on the caller's main thread."""
+    def __init__(self, dispatch, schedule, on_progress, on_done):
+        self.dispatch = dispatch
+        self.schedule = schedule
+        self.on_progress = on_progress
+        self.on_done = on_done
+        self.busy = False
+
+    def start(self, path, prompt, options):
+        if self.busy:
+            return False
+        self.busy = True
+
+        def progress(stage):
+            if stage in {"uploading", "processing", "generating"}:
+                self.schedule(self.on_progress, stage)
+
+        def run():
+            try:
+                result = self.dispatch(path, prompt, options, progress)
+            except WorkerError as exc:
+                self.schedule(self._finish, None, (exc.code, exc.cleanup_failed))
+            except Exception:
+                self.schedule(self._finish, None, ("worker_failed", False))
+            else:
+                self.schedule(self._finish, result, None)
+
+        try:
+            Thread(target=run, name="video-analysis", daemon=False).start()
+        except RuntimeError:
+            self.busy = False
+            return False
+        return True
+
+    def _finish(self, result, error):
+        self.busy = False
+        self.on_done(result, error)

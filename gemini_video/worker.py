@@ -11,7 +11,7 @@ from .options import Options, effective_options, generation_arguments
 
 class WorkerError(Exception):
     def __init__(self, code: str, cleanup_failed=False):
-        allowed = {"client_configuration", "invalid_options", "invalid_input", "upload_failed",
+        allowed = {"client_configuration", "access_rejected", "invalid_options", "invalid_input", "upload_failed",
                    "invalid_upload", "processing_failed", "file_processing_failed",
                    "processing_timeout", "invalid_active_file", "generation_failed"}
         self.code = code if code in allowed else "worker_failed"
@@ -141,8 +141,15 @@ class VideoWorker:
             estimate = estimate_cost(usage, options.model, options.mode)
         except WorkerError as exc:
             failure = exc.code
-        except Exception:
-            failure = stage
+        except Exception as exc:
+            code = field(exc, "code")
+            details = field(field(exc, "details"), "error")
+            reasons = field(details, "details")
+            invalid_key = isinstance(reasons, list) and any(
+                field(reason, "reason") in ("API_KEY_INVALID", "API_KEY_EXPIRED")
+                for reason in reasons
+            )
+            failure = "access_rejected" if code in (401, 403) or invalid_key else stage
         finally:
             if name is not None:
                 try:

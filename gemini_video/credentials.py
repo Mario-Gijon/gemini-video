@@ -97,11 +97,32 @@ class CredentialStore:
         with self._directory() as fd:
             return self._read(fd)
 
+    @staticmethod
+    def _check_file(fd):
+        info = os.stat(".env", dir_fd=fd, follow_symlinks=False)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            raise CredentialError("Credential file must be a private regular file with mode 0600.")
+
+    def is_configured(self) -> bool:
+        """Check storage permissions without reading the credential."""
+        try:
+            with self._directory() as fd:
+                try:
+                    self._check_file(fd)
+                except FileNotFoundError:
+                    return False
+                return True
+        except CredentialError as exc:
+            if str(exc) == "Credential settings not found.":
+                return False
+            raise
+
     def save(self, credential: Credential):
         with self._directory(create=True) as fd:
-            # Refuse to replace an unsafe or malformed existing file.
+            # Inspect only file attributes. Replacing a key never reads the old key.
             try:
-                self._read(fd)
+                self._check_file(fd)
             except FileNotFoundError:
                 pass
             name = ".tmp-" + secrets.token_hex(16)

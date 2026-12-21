@@ -52,3 +52,8 @@ class ExportTests(unittest.TestCase):
         with self.assertRaises(ExportError):
             save_result(self.directory, "trial", self.result, self.key, overwrite=True)
         self.assertEqual(target.read_text(), "safe")
+
+    def test_markdown_and_unicode_name(self):
+        md, sidecar = save_result(self.directory, "Vídeo de prueba", self.result, extension="md")
+        self.assertEqual(md.name, "Vídeo de prueba.md")
+        self.assertEqual(sidecar.name, "Vídeo de prueba.json")
