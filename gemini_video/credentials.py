@@ -44,6 +44,19 @@ class Credential:
         return self._value
 
 
+class ProfileCredential(Credential):
+    """An opaque project key, normalized only at its outer whitespace."""
+    __slots__ = ()
+
+    def __init__(self, value: str):
+        if not isinstance(value, str):
+            raise CredentialFormatError("Invalid credential type.")
+        value = value.strip()
+        if not value:
+            raise CredentialEmptyError("Empty credential.")
+        self._value = value
+
+
 class CredentialStore:
     def __init__(self, config_home: Path | None = None):
         if config_home is None:

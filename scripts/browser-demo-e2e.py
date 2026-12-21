@@ -42,6 +42,9 @@ def main(capture=False):
         assert post('/api/select', {'name': 'x' * 17000, 'type': 'video/mp4'})[0] == 400
         assert post('/api/unknown', {})[0] == 404
         assert post('/api/profile', {'action': 'add', 'id': None, 'name': 'Ficticio', 'key': 'FAKE_NEVER_ACCEPT'})[0] == 400
+        assert post('/api/profile', {'action': 'add', 'id': None, 'name': 'Ficticio', 'key': None})[0] == 400
+        assert post('/api/profile', {'action': 'replace', 'id': None, 'name': None, 'key': '雪'})[0] == 400
+        assert post('/api/profile', {'action': 'replace', 'id': None, 'name': None})[1] == b'false'
         assert post('/api/analyze', {'prompt': 'test', 'scenario': 'success', 'options': {'model': 'gemini-helium', 'mode': 'AGENTIC', 'thinking': 'HIGH', 'resolution': 'HIGH', 'fps': 2}})[1] == b'false'
         assert http('OPTIONS', '/api/state')[0] != 200
         blocked = []

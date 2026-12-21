@@ -56,6 +56,7 @@ La interfaz alternativa se abre con
 `.venv/bin/python -m gemini_video --webview-demo` para una simulación offline,
 o `--webview` para el modo normal. WebView es la opción predeterminada; usa `--gtk` para recuperar GTK 4.
 Consulta RV2 (validation evidence kept outside the public repository) para pruebas y QA-02 (validation evidence kept outside the public repository) para el lanzador local y su restauración.
+See GV-01 (validation evidence kept outside the public repository) for project key handling and isolated regression checks.
 
 ## Browser QA demo (development only)
 

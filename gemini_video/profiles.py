@@ -5,7 +5,7 @@ import re
 import secrets
 import stat
 
-from .credentials import Credential, CredentialError, CredentialStore, StorageError
+from .credentials import ProfileCredential, CredentialError, CredentialStore, StorageError
 
 _ID = re.compile(r"[0-9a-f]{32}")
 
@@ -32,9 +32,14 @@ class ProfileStore(CredentialStore):
         try:
             info = os.fstat(f)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or info.st_size > limit):
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+                    or (limit is not None and info.st_size > limit)):
                 raise StorageError("Profile file is unsafe.")
-            return os.read(f, limit + 1)
+            with os.fdopen(f, 'rb', closefd=False) as stream:
+                data = stream.read() if limit is None else stream.read(limit + 1)
+            if limit is not None and len(data) > limit:
+                raise StorageError("Profile file is unsafe.")
+            return data
         finally:
             os.close(f)
 
@@ -101,15 +106,17 @@ class ProfileStore(CredentialStore):
 
     def add(self, name, credential):
         name = _name(name)
-        if credential.sdk_value() in name:
-            raise CredentialError('Invalid project name.')
+        key = ProfileCredential(credential.sdk_value()).sdk_value()
+        # Never persist the supplied key in metadata, even if it appears in the name.
+        if key in name:
+            name = '[REDACTED]'
         with self._directory(create=True) as fd:
             data = self._metadata(fd)
             ident = secrets.token_hex(16)
             if any(p['id'] == ident for p in data['profiles']):
                 raise CredentialError('Profile ID collision.')
             filename = 'profile-' + ident + '.key'
-            self._write(fd, filename, credential.sdk_value().encode('ascii'), new=True)
+            self._write(fd, filename, key.encode('utf-8', 'surrogatepass'), new=True)
             try:
                 data['profiles'].append({'id': ident, 'name': name})
                 self._save_metadata(fd, data)
@@ -142,7 +149,8 @@ class ProfileStore(CredentialStore):
             if not any(p['id'] == ident for p in data['profiles']):
                 raise CredentialError('Project not found.')
             self._checked(fd, 'profile-' + ident + '.key')
-            self._write(fd, 'profile-' + ident + '.key', credential.sdk_value().encode('ascii'))
+            key = ProfileCredential(credential.sdk_value()).sdk_value()
+            self._write(fd, 'profile-' + ident + '.key', key.encode('utf-8', 'surrogatepass'))
 
     def delete(self, ident):
         with self._directory() as fd:
@@ -164,7 +172,8 @@ class ProfileStore(CredentialStore):
             if not any(p['id'] == ident for p in data['profiles']):
                 raise CredentialError('Project not found.')
             try:
-                return Credential(self._read_file(fd, 'profile-' + ident + '.key', 256).decode('ascii'))
+                return ProfileCredential(self._read_file(fd, 'profile-' + ident + '.key', None)
+                                         .decode('utf-8', 'surrogatepass'))
             except (UnicodeError, OSError):
                 raise CredentialError('Project credential unavailable.') from None
 

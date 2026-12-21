@@ -116,6 +116,18 @@ class WorkerTests(unittest.TestCase):
             self.worker(client).run(self.path, "prompt")
         self.assertEqual(str(caught.exception), "access_rejected")
 
+    def test_auth_status_is_sanitized(self):
+        for status in (401, 403):
+            client = FakeClient(self.clock)
+            def rejected(**_):
+                error = RuntimeError("private provider details")
+                error.code = status
+                raise error
+            client.files.upload = rejected
+            with self.assertRaises(WorkerError) as caught:
+                self.worker(client).run(self.path, "prompt")
+            self.assertEqual(str(caught.exception), "access_rejected")
+
     def test_timeout_and_failed_state_cleanup(self):
         client = FakeClient(self.clock, states=("PROCESSING", "PROCESSING"))
         with self.assertRaises(WorkerError) as caught:

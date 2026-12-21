@@ -3,7 +3,7 @@ from pathlib import Path
 from threading import RLock
 import os
 
-from .credentials import Credential, CredentialError, CredentialEmptyError, CredentialFormatError, StorageError, CredentialStore
+from .credentials import ProfileCredential, CredentialError, CredentialEmptyError, CredentialFormatError, StorageError, CredentialStore
 from .profiles import ProfileStore, MemoryProfiles
 from .export import ExportError, save_result
 from .options import Options, capabilities, effective_options
@@ -179,9 +179,7 @@ class Bridge:
                 self._changed()
                 return False
             def credential():
-                if not isinstance(key, str):
-                    raise CredentialFormatError('Invalid credential format.')
-                return Credential(key.strip())
+                return ProfileCredential(key)
 
             try:
                 if action == 'add':

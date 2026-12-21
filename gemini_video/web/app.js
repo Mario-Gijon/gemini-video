@@ -212,7 +212,7 @@ const dialog = byId('settings-dialog');
 function profileError(code) {
   return ({
     key_empty: 'Introduce una clave para continuar.',
-    key_format: 'La clave tiene un formato no válido. Revisa el formato e inténtalo de nuevo.',
+    key_format: 'No se recibió una clave de texto válida.',
     storage_permissions: 'No se pudo acceder al almacenamiento privado. Revisa sus permisos y disponibilidad.',
     profile_state: 'No se pudo actualizar el proyecto. Revisa los datos y el estado de los proyectos.'
   })[code] || 'No se pudo actualizar el proyecto.';
