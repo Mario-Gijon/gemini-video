@@ -3,7 +3,7 @@ from threading import Thread
 import time
 
 from .credentials import CredentialError, CredentialStore
-from .metrics import estimate_cost, extract_usage
+from .metrics import estimate_cost, estimate_text_cost, extract_usage
 from .worker import Result, VideoWorker, WorkerError, make_sdk_client
 
 
@@ -23,12 +23,16 @@ def live_run(path, prompt, options, progress, *, credential=None):
 
 def demo_run(path, prompt, options, progress):
     """Fixed simulation. Does not access credentials, SDK or network."""
-    for stage in ("uploading", "processing", "generating"):
+    for stage in (("generating",) if path is None else ("uploading", "processing", "generating")):
         progress(stage)
         time.sleep(0.12)
     usage = extract_usage({"prompt_token_count": 120, "cached_content_token_count": 0,
                            "tool_use_prompt_token_count": 0, "candidates_token_count": 45,
                            "thoughts_token_count": 15, "total_token_count": 180})
+    if path is None:
+        return Result("## Resultado simulado\n\nRespuesta de ejemplo a una instrucción de texto.\n",
+                      "STOP", False, options, usage, estimate_text_cost(),
+                      0.12, 0.12, None, None, False, input_type="text")
     return Result("## Resultado simulado\n\nEl vídeo contiene una escena de ejemplo.\n",
                   "STOP", False, options, usage, estimate_cost(usage, options.model, options.mode),
                   0.12, 0.36, 0.12, 0.12, False)

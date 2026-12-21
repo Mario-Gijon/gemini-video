@@ -16,7 +16,9 @@ The last command opens the main WebView. In Ajustes, copy each project name manu
 
 Profiles use separate private key files and metadata under `$XDG_CONFIG_HOME/gemini-video` (or `~/.config/gemini-video`): the directory must be owned by the user with mode 0700 and files mode 0600. The old `.env` is left untouched and is not read or migrated by profiles. There is no automatic project switching, quota management, online key validation, account creation, or project creation. Avoid putting a secret in a project name. The GTK fallback is available with `--gtk`; it can select and use existing profiles but profile management is available only in the main WebView. The GTK offline demo and smoke remain available with `--offline-demo` and `--offline-smoke`.
 
-The demo uses fixed simulated output and never accesses credentials or the SDK. Select a local video and enter an instruction to exercise the interface. In AGENTIC mode FPS is unset and disabled. STATIC and AUTO support optional FPS up to 24. Results can be copied or saved as Markdown or text with a JSON sidecar. Existing destinations require confirmation. MAX_TOKENS results remain available with a warning and are never retried automatically.
+The demo uses fixed simulated output and never accesses credentials or the SDK. Select a project and enter an instruction. A local video is optional and can be removed explicitly to return to text input. Media controls appear only with a video. In AGENTIC mode FPS is unset and disabled. STATIC and AUTO support optional FPS up to 24. Results can be copied or saved as Markdown or text with a JSON sidecar. Existing destinations require confirmation. MAX_TOKENS results remain available with a warning and are never retried automatically.
+
+Text input generates one response without file operations. Its JSON identifies the input as `text`, retains reported usage and timing, and records upload and processing as null. The existing tariff does not establish a text-only consumption contract, so the estimate is unavailable. Video requests and estimates retain their existing handling. See GV-02 verification (validation evidence kept outside the public repository).
 
 The optional launcher generator prints an unregistered desktop entry using this checkout's interpreter and working directory:
 
@@ -36,7 +38,7 @@ No desktop entry is registered by the generator.
 .venv/bin/python scripts/browser-demo-e2e.py
 ```
 
-The smoke runner creates temporary HOME and XDG directories, starts an isolated D-Bus and Xvfb session and exits automatically. It exercises GTK startup, masked settings using an in-memory store, FPS state, single-worker dispatch, simulated results and partial warnings. It requires permission to create local sockets and an X server. If sandbox restrictions deny these operations, run the same command in an authorized environment. Do not change sandbox protections.
+The smoke runner creates temporary HOME and XDG directories, starts an isolated D-Bus and Xvfb session and exits automatically. It exercises GTK startup, synthetic project selection, text and video input, FPS state, single-worker dispatch, simulated results and partial warnings. It requires permission to create local sockets and an X server. If sandbox restrictions deny these operations, run the same command in an authorized environment. Do not change sandbox protections.
 
 For a manual visual check, open `--offline-demo` in an authorized desktop session. Check the narrow and wide layouts, the native file chooser, and Save As with disposable files.
 

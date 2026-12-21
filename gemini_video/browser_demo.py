@@ -7,7 +7,6 @@ import re
 import secrets
 
 from .export import metadata
-from .options import effective_options
 from .session import demo_run
 from .web_bridge import Bridge, VIDEO_SUFFIXES, parse_options
 from .webview_app import html_document
@@ -64,20 +63,20 @@ class DemoBridge(Bridge):
                      Path(name).suffix.lower() in VIDEO_SUFFIXES and
                      isinstance(mime, str) and len(mime) <= 100 and
                      (not mime or re.fullmatch(r'video/[a-zA-Z0-9.+-]+', mime)))
-            self._path = Path(name) if valid else None
+            if valid:
+                self._path = Path(name)
             self._status = 'Vídeo simulado seleccionado.' if valid else 'Selecciona un vídeo compatible.'
             self._changed()
             return bool(valid)
 
     def analyze(self, prompt, data, scenario):
         with self._lock:
-            if (self._session.busy or not self._selected or not self._path or not isinstance(prompt, str)
+            if (self._session.busy or not self._selected or not isinstance(prompt, str)
                     or not prompt.strip() or len(prompt) > 8000
                     or scenario not in ('success', 'partial', 'error')):
                 return False
             try:
-                options = parse_options(data)
-                effective_options(options)
+                options = parse_options(data, 'video' if self._path is not None else 'text')
             except (ValueError, TypeError, KeyError):
                 self._status = 'Opciones no válidas. Revisa los valores.'
                 self._changed()
@@ -150,7 +149,7 @@ def make_server():
         def do_POST(self):
             if not self.safe_request(post=True):
                 return self.reply(403)
-            if self.path not in ('/api/state', '/api/select', '/api/analyze', '/api/export', '/api/profile'):
+            if self.path not in ('/api/state', '/api/select', '/api/remove-video', '/api/analyze', '/api/export', '/api/profile'):
                 return self.reply(404)
             try:
                 if self.headers.get_all('Content-Length') is None or len(self.headers.get_all('Content-Length')) != 1 or self.headers.get('Transfer-Encoding'):
@@ -163,6 +162,8 @@ def make_server():
                     raise ValueError()
                 if self.path == '/api/state' and not payload:
                     result = bridge.state()
+                elif self.path == '/api/remove-video' and not payload:
+                    result = bridge.remove_video()
                 elif self.path == '/api/select' and set(payload) == {'name', 'type'}:
                     result = bridge.select(payload['name'], payload['type'])
                 elif self.path == '/api/analyze' and set(payload) == {'prompt', 'options', 'scenario'}:

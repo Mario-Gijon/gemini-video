@@ -5,7 +5,7 @@ ERRORS = {
     "client_configuration": "No se pudo cargar la configuración de acceso.",
     "access_rejected": "Gemini rechazó el acceso. Revisa la clave y los permisos del proyecto.",
     "invalid_options": "Las opciones seleccionadas no son válidas.",
-    "invalid_input": "Selecciona un vídeo local y escribe una instrucción.",
+    "invalid_input": "Escribe una instrucción y comprueba el vídeo si lo has añadido.",
     "upload_failed": "No se pudo subir el vídeo.",
     "invalid_upload": "La subida devolvió una respuesta inesperada.",
     "processing_failed": "No se pudo consultar el procesamiento.",
@@ -15,6 +15,7 @@ ERRORS = {
     "generation_failed": "No se pudo generar la respuesta.",
 }
 REASONS = {
+    "No verified text-only tariff and usage contract is available.": "No hay una tarifa y un criterio de consumo verificados para texto solo.",
     "No matching tariff for the effective model and tier.": "No hay tarifa para el modelo y nivel efectivos.",
     "Output and thinking counts are both required for the combined output estimate.": "Faltan los tokens de salida o de pensamiento.",
     "Agentic or automatic input, tool and cache partitions cannot be reconciled safely.": "No se puede separar con seguridad la entrada, las herramientas y la caché en este modo.",
@@ -37,13 +38,18 @@ def format_metrics(result):
              f"Herramientas · {number('tool_use_prompt_token_count')}",
              f"Pensamiento · {number('thoughts_token_count')}",
              f"Salida · {number('candidates_token_count')}",
-             f"Tiempo total · {result.total_seconds:.2f} s",
-             f"Subida · {result.upload_seconds:.2f} s",
-             f"Procesamiento · {result.processing_seconds:.2f} s",
-             f"Generación · {result.generation_seconds:.2f} s"]
+             f"Tiempo total · {result.total_seconds:.2f} s"]
+    if result.input_type == "text":
+        lines.append("Subida y procesamiento · No aplicables")
+    else:
+        lines.extend([f"Subida · {result.upload_seconds:.2f} s",
+                      f"Procesamiento · {result.processing_seconds:.2f} s"])
+    lines.append(f"Generación · {result.generation_seconds:.2f} s")
     estimate = result.estimate.as_dict()
     status = {"complete": "completa", "partial": "parcial", "unavailable": "no disponible"}[estimate["status"]]
     lines.append("Estimación " + status + (f" · {estimate['estimated_usd']} USD" if estimate["estimated_usd"] is not None else ""))
     lines.extend(REASONS.get(r, "Datos insuficientes para la estimación.") for r in estimate["reasons"])
-    lines.extend(["Cargo real sin verificar.", f"Tarifa Standard · {TARIFF['snapshot_date']}", TARIFF["source"]])
+    lines.append("Cargo real sin verificar.")
+    if result.input_type == "video":
+        lines.extend([f"Tarifa Standard · {TARIFF['snapshot_date']}", TARIFF["source"]])
     return "\n".join(lines)

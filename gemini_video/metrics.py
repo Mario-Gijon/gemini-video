@@ -61,6 +61,7 @@ class Estimate:
     status: str
     components: dict[str, Decimal]
     reasons: tuple[str, ...]
+    has_tariff: bool = True
 
     def as_dict(self):
         return {
@@ -68,8 +69,13 @@ class Estimate:
             "components_usd": {k: str(v) for k, v in self.components.items()},
             "estimated_usd": str(sum(self.components.values(), Decimal(0))) if self.components else None,
             "reasons": list(self.reasons),
-            "tariff": TARIFF,
+            "tariff": TARIFF if self.has_tariff else None,
         }
+
+
+def estimate_text_cost() -> Estimate:
+    # The existing tariff does not establish a text-only consumption contract.
+    return Estimate("unavailable", {}, ("No verified text-only tariff and usage contract is available.",), False)
 
 
 def estimate_cost(usage: dict, model: str, mode: str, tier: str = "standard") -> Estimate:

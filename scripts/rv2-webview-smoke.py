@@ -129,7 +129,7 @@ def inside(fixture, capture):
         try:
             wait_for(lambda: window.events.loaded.is_set(), "load")
             wait_for(lambda: js("!!document.getElementById('mode').options.length"), "bridge")
-            assert js("Object.keys(window.pywebview.api).sort().join(',') === 'analyze,choose_video,copy_result,profile_action,save_access,save_result,state'")
+            assert js("Object.keys(window.pywebview.api).sort().join(',') === 'analyze,choose_video,copy_result,profile_action,remove_video,save_access,save_result,state'")
             from webview.dom import _dnd_state
             wait_for(lambda: _dnd_state["num_listeners"] > 0, "native drop registration")
             assert js("document.getElementById('fps').disabled")
@@ -149,13 +149,22 @@ def inside(fixture, capture):
             wait_for(lambda: js("document.getElementById('project').options.length === 2"), "profile rendered")
             js("document.getElementById('close-settings').click(); document.getElementById('project').value='" + ident + "'; document.getElementById('project').dispatchEvent(new Event('change')); true")
             wait_for(lambda: bridge.state()['selected'] == ident, "profile selected")
+            assert js("['mode-field','resolution-field','fps-field','remove-video'].every(id => document.getElementById(id).hidden)")
+            js("document.getElementById('prompt').value='Texto de prueba'; document.getElementById('prompt').dispatchEvent(new Event('input')); true")
+            wait_for(lambda: js("!document.getElementById('analyze').disabled"), "text enabled")
+            js("document.getElementById('analyze').click(); true")
+            wait_for(lambda: bridge.state()["result"], "text result")
+            assert bridge._result.input_type == 'text'
+            wait_for(lambda: js("document.getElementById('metrics').textContent.includes('No aplicables')"), "text metrics")
             automate_dialog("open", fixture)
             js("document.getElementById('choose').click(); true")
             wait_for(lambda: bridge.state()["filename"] == fixture.name, "native open")
+            wait_for(lambda: js("!document.getElementById('mode-field').hidden && !document.getElementById('remove-video').hidden"), "video controls")
             js("document.getElementById('prompt').value='Describe la escena'; document.getElementById('prompt').dispatchEvent(new Event('input')); true")
             wait_for(lambda: js("!document.getElementById('analyze').disabled"), "action enabled")
             js("document.getElementById('prompt').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,bubbles:true})); true")
-            wait_for(lambda: bridge.state()["result"], "demo result")
+            wait_for(lambda: bridge._result and bridge._result.input_type == 'video', "video demo result")
+            assert bridge._result.input_type == 'video'
             wait_for(lambda: js("!!document.querySelector('#output h2')"), "markdown")
             assert js("document.getElementById('metrics').textContent.includes('Estimación parcial')")
             # Exercise the actual renderer with hostile Markdown, then restore the demo result.
@@ -185,6 +194,9 @@ def inside(fixture, capture):
             wait_for(lambda: output.exists() and output.with_suffix(".json").exists(), "native save")
             assert "simulado" in output.read_text()
             assert '"schema_version": 1' in output.with_suffix(".json").read_text()
+            js("document.getElementById('remove-video').click(); true")
+            wait_for(lambda: bridge.state()['filename'] is None, "video removed")
+            wait_for(lambda: js("document.getElementById('mode-field').hidden && document.getElementById('remove-video').hidden"), "text controls restored")
             if capture:
                 screenshot()
             outcome["ok"] = True

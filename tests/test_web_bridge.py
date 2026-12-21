@@ -11,6 +11,7 @@ from gemini_video.web_bridge import Bridge, parse_options, video_path
 from gemini_video.session import demo_run
 
 OPTIONS = dict(model="gemini-helium", mode="AGENTIC", thinking="HIGH", resolution="HIGH", fps=None)
+TEXT_OPTIONS = dict(model="gemini-helium", thinking="HIGH")
 
 
 class BridgeTests(unittest.TestCase):
@@ -40,6 +41,41 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaises((ValueError, TypeError)):
                 parse_options(data)
         self.assertEqual(parse_options({**OPTIONS, "mode": "STATIC", "fps": 2}).fps, 2)
+
+    def test_text_requires_project_and_explicit_video_removal(self):
+        release = Event()
+        calls = []
+        def dispatch(path, prompt, options, progress):
+            calls.append((path, prompt, options))
+            release.wait(5)
+            return demo_run(path, prompt, options, progress)
+        bridge = Bridge(demo=True, dispatch=dispatch)
+        self.assertFalse(bridge.analyze("texto", TEXT_OPTIONS))
+        bridge.profile_action('add', name='Proyecto uno')
+        bridge.profile_action('add', name='Proyecto dos')
+        first, second = [p['id'] for p in bridge.state()['profiles']]
+        bridge.profile_action('select', first)
+        self.assertFalse(bridge.analyze("  ", TEXT_OPTIONS))
+        self.assertFalse(bridge.analyze("texto", OPTIONS))
+        bridge._select(str(self.video))
+        self.assertFalse(bridge.analyze("texto", TEXT_OPTIONS))
+        self.assertTrue(bridge.remove_video())
+        self.assertIsNone(bridge.state()['filename'])
+        self.assertFalse(bridge.remove_video())
+        self.assertTrue(bridge.analyze("texto", TEXT_OPTIONS))
+        self.assertFalse(bridge.remove_video())
+        self.assertFalse(bridge.analyze("duplicado", TEXT_OPTIONS))
+        bridge.profile_action('select', second)
+        release.set()
+        deadline = time.monotonic() + 5
+        while bridge.state()['busy'] and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(calls[0][0])
+        self.assertEqual(bridge._result.project_label, 'Proyecto uno')
+        self.assertEqual(bridge._result.input_type, 'text')
+        self.assertIn('No aplicables', bridge.state()['result']['metrics'])
+        self.assertNotIn(str(self.video), repr(bridge.state()))
 
     def test_demo_single_flight_and_partial(self):
         release = Event()

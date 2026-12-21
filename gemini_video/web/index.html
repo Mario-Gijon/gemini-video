@@ -25,7 +25,7 @@
       <button id="settings" class="secondary"><span aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m9 3-.6 2.4-2 .9-2.2-.8-2 3.5 1.8 1.7v2.6L2.2 15l2 3.5 2.2-.8 2 .9L9 21h4l.6-2.4 2-.9 2.2.8 2-3.5-1.8-1.7v-2.6L19.8 9l-2-3.5-2.2.8-2-.9L13 3z"/></svg></span> Ajustes</button></header>
     <div class="workspace">
       <div class="intro"><div class="eyebrow"><span class="dot"></span> PLAYGROUND</div>
-        <h1>Gemini Video Playground</h1><p>Analiza un vídeo y explora la respuesta del modelo.</p></div>
+        <h1>Gemini Video Playground</h1><p>Analiza una instrucción con o sin vídeo y explora la respuesta del modelo.</p></div>
       <div id="demo" class="demo" hidden>Simulación sin conexión · No se envían datos</div>
       <div id="access" class="access"></div>
       <div class="panes" id="panes">
@@ -33,27 +33,28 @@
           <div class="section-head"><span class="section-icon" aria-hidden="true">▷</span><h2 id="input-title">Entrada</h2></div>
           <div id="drop" class="drop">
             <span class="upload-icon" aria-hidden="true">↑</span>
-            <strong>Arrastra un vídeo aquí</strong>
-            <span class="muted">o selecciónalo desde tu equipo</span>
+            <strong id="input-kind">Entrada de texto</strong>
+            <span id="video-help" class="muted">Vídeo opcional · Arrástralo aquí o selecciónalo</span>
             <button id="choose" class="secondary">Elegir vídeo…</button>
             <span id="filename" class="filename">Ningún vídeo seleccionado</span>
+            <button id="remove-video" class="secondary" hidden>Retirar vídeo</button>
           </div>
           <div class="fields">
             <label>Proyecto<select id="project"></select></label>
             <label>Modelo<select id="model"></select></label>
-            <label>Modo<select id="mode"></select></label>
+            <label id="mode-field" hidden>Modo<select id="mode"></select></label>
             <label>Razonamiento<select id="thinking"></select></label>
-            <label>Resolución<select id="resolution"></select></label>
-            <label>FPS opcionales<input id="fps" type="number" min="0" max="24" step="any" placeholder="Sin especificar" disabled></label>
+            <label id="resolution-field" hidden>Resolución<select id="resolution"></select></label>
+            <label id="fps-field" hidden>FPS opcionales<input id="fps" type="number" min="0" max="24" step="any" placeholder="Sin especificar" disabled></label>
           </div>
-          <label class="prompt-label">Instrucción<textarea id="prompt" rows="5" placeholder="Describe qué quieres analizar en el vídeo…"></textarea></label>
+          <label class="prompt-label">Instrucción<textarea id="prompt" rows="5" placeholder="Escribe una instrucción…"></textarea></label>
           <div class="action"><button id="analyze" class="primary" disabled>✦ Analizar</button><span class="status" id="status" role="status" aria-live="polite">Conectando…</span></div>
         </section>
         <div class="output-stack">
           <section class="card result-card" aria-labelledby="result-title">
             <div class="section-head"><span class="section-icon" aria-hidden="true">≡</span><h2 id="result-title">Resultado</h2></div>
             <div id="warning" class="warning" hidden></div>
-            <div id="output" class="output"><div class="empty"><span aria-hidden="true">✧</span><strong>La respuesta aparecerá aquí</strong><p>Selecciona un vídeo y escribe una instrucción para comenzar.</p></div></div>
+            <div id="output" class="output"><div class="empty"><span aria-hidden="true">✧</span><strong>La respuesta aparecerá aquí</strong><p>Selecciona un proyecto y escribe una instrucción. Puedes añadir un vídeo.</p></div></div>
             <div class="buttons"><button id="copy" class="secondary" disabled>Copiar</button><button id="save" class="secondary" disabled>Guardar…</button></div>
           </section>
           <section class="card metrics-card" aria-labelledby="metrics-title"><div class="section-head"><span class="section-icon" aria-hidden="true">▥</span><h2 id="metrics-title">Uso y coste hipotético</h2></div>

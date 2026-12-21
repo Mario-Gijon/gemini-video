@@ -42,6 +42,30 @@ class ProfilesTest(unittest.TestCase):
         self.store.replace(self.b, Credential('FAKE_REPLACED_789'))
         self.assertEqual(self.store.load_profile(self.b).sdk_value(), 'FAKE_REPLACED_789')
 
+    def test_text_snapshots_selected_profile_and_redacts_label(self):
+        self.store.rename(self.a, 'Uno FAKE_ONE_123')
+        self.store.select(self.a)
+        started, release = Event(), Event()
+        seen = []
+        def fake_live(path, prompt, options, progress, *, credential):
+            seen.append((path, credential.sdk_value()))
+            started.set()
+            release.wait(5)
+            return demo_run(path, prompt, options, progress)
+        bridge = Bridge(store=self.store)
+        with patch('gemini_video.web_bridge.live_run', fake_live):
+            self.assertTrue(bridge.analyze('texto', {'model': 'gemini-helium', 'thinking': 'LOW'}))
+            self.assertTrue(started.wait(5))
+            bridge.profile_action('select', self.b)
+            bridge.profile_action('delete', self.a)
+            release.set()
+            limit = time.monotonic() + 5
+            while bridge.state()['busy'] and time.monotonic() < limit:
+                time.sleep(.01)
+        self.assertEqual(seen, [(None, 'FAKE_ONE_123')])
+        self.assertEqual(metadata(bridge._result)['project'], 'Uno [REDACTED]')
+        self.assertNotIn('FAKE_ONE_123', json.dumps(metadata(bridge._result)))
+
     def test_permissions_legacy_untouched_and_collision(self):
         directory = self.base / 'gemini-video'
         legacy = directory / '.env'

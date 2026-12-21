@@ -28,7 +28,7 @@ class Control:
 
 class UIStateTests(unittest.TestCase):
     def test_fps_cleared_on_agentic_and_effective_on_static(self):
-        state = SimpleNamespace(model=Control("gemini-helium"), mode=Control("STATIC"),
+        state = SimpleNamespace(path="fixture.mp4", model=Control("gemini-helium"), mode=Control("STATIC"),
                                 thinking=Control("HIGH"), resolution=Control("HIGH"), fps=Control("2"))
         Playground.mode_changed(state)
         self.assertEqual(effective_options(Playground.options(state))["video_metadata"], {"fps": 2})
@@ -42,7 +42,7 @@ class UIStateTests(unittest.TestCase):
         self.assertIsNone(Playground.options(state).fps)
 
     def test_invalid_fps_rejected(self):
-        state = SimpleNamespace(model=Control("gemini-helium"), mode=Control("STATIC"),
+        state = SimpleNamespace(path="fixture.mp4", model=Control("gemini-helium"), mode=Control("STATIC"),
                                 thinking=Control("HIGH"), resolution=Control("HIGH"), fps=Control("nan"))
         with self.assertRaises(ValueError):
             Playground.options(state)

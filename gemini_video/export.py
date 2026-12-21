@@ -7,7 +7,7 @@ import re
 import tempfile
 
 from .credentials import Credential
-from .metrics import extract_usage, estimate_cost
+from .metrics import extract_usage, estimate_cost, estimate_text_cost
 from .options import effective_options
 from .worker import FINISH_REASONS, Result
 
@@ -18,22 +18,25 @@ class ExportError(Exception):
 
 def metadata(result: Result) -> dict:
     usage = extract_usage(result.usage)
-    times = {
-        "generation": result.generation_seconds, "total": result.total_seconds,
-        "upload": result.upload_seconds, "processing": result.processing_seconds,
-    }
-    if any(type(t) not in (int, float) or not math.isfinite(t) or t < 0 for t in times.values()):
+    times = {"generation": result.generation_seconds, "total": result.total_seconds,
+             "upload": result.upload_seconds, "processing": result.processing_seconds}
+    required_times = list(times.values()) if result.input_type == "video" else [times['generation'], times['total']]
+    if (any(type(t) not in (int, float) or not math.isfinite(t) or t < 0 for t in required_times)
+            or result.input_type == 'text' and (times['upload'] is not None or times['processing'] is not None)):
         raise ExportError("Invalid timing metadata.")
-    options = effective_options(result.options)
+    options = effective_options(result.options, result.input_type)
+    estimate = (estimate_text_cost() if result.input_type == 'text'
+                else estimate_cost(usage, result.options.model, result.options.mode))
     reason = result.finish_reason if result.finish_reason in FINISH_REASONS else "UNKNOWN"
     return {
         "schema_version": 1,
         "project": result.project_label,
+        "input_type": result.input_type,
         "options": options,
         "finish_reason": reason,
         "partial": reason == "MAX_TOKENS",
         "usage": usage,
-        "cost_estimate": estimate_cost(usage, result.options.model, result.options.mode).as_dict(),
+        "cost_estimate": estimate.as_dict(),
         "seconds": times,
         "cleanup_failed": bool(result.cleanup_failed),
     }

@@ -17,6 +17,7 @@
   window.pywebview = {api: {
     state: () => request('state'),
     choose_video: () => { input.click(); return Promise.resolve(true); },
+    remove_video: () => request('remove-video'),
     analyze: (prompt, options) => request('analyze', {prompt, options, scenario: scenario.value}),
     copy_result: async () => { const result = await request('export'); if (!result) return false; await navigator.clipboard.writeText(result.text); return true; },
     save_result: async () => { const result = await request('export'); if (!result) return false; download('resultado-sintetico.md', result.text, 'text/markdown'); download('resultado-sintetico.json', JSON.stringify(result.metadata, null, 2) + '\n', 'application/json'); return true; },
@@ -32,7 +33,7 @@
       const option = document.createElement('option'); option.value = value; option.textContent = text; scenario.append(option);
     }
     label.append(scenario); document.querySelector('.fields').append(label);
-    document.getElementById('demo').textContent = 'DEMOSTRACIÓN SINTÉTICA · Solo se usa el nombre y tipo del archivo';
+    document.getElementById('demo').textContent = 'DEMOSTRACIÓN SINTÉTICA · Solo proyectos ficticios y nombres de archivo';
     const drop = document.getElementById('drop');
     drop.addEventListener('drop', async event => { event.preventDefault(); await select(event.dataTransfer.files.length === 1 ? event.dataTransfer.files[0] : null); });
     window.dispatchEvent(new Event('pywebviewready'));

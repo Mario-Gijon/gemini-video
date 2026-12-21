@@ -8,11 +8,12 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
 
-from .credentials import Credential, CredentialError, CredentialStore
-from .profiles import ProfileStore
+from .credentials import CredentialError
+from .profiles import MemoryProfiles, ProfileStore
 from .export import ExportError, save_result
 from .options import Options, capabilities, effective_options
 from .session import Session, demo_run, live_run
+from .web_bridge import video_path
 
 from .ui_text import ERRORS, format_metrics
 
@@ -55,12 +56,14 @@ class Playground(Gtk.ApplicationWindow):
         super().__init__(application=app, title="Gemini Video Playground")
         self.set_default_size(1060, 780)
         self.demo = demo
-        self.store = store if store is not None else (None if demo else ProfileStore())
+        self.store = store if store is not None else (MemoryProfiles() if demo else ProfileStore())
+        if demo and store is None:
+            self.store.add("Proyecto de demostración")
+            self.store.select(self.store.list()['profiles'][0]['id'])
         self.path = None
         self.result = None
         self.configured = False
         self._width = 0
-        self._settings = None
         self.session = Session(dispatch or (demo_run if demo else live_run), self.schedule,
                                self.progress, self.finished)
         header = Gtk.HeaderBar()
@@ -79,18 +82,20 @@ class Playground(Gtk.ApplicationWindow):
         self.key_status = label("", wrap=True)
         root.append(self.key_status)
         row = box(False)
-        self.file_label = label("Ningún vídeo seleccionado", wrap=True)
+        self.file_label = label("Entrada de texto · Vídeo opcional", wrap=True)
         self.file_label.set_hexpand(True)
-        choose = Gtk.Button(label="Elegir vídeo…")
-        choose.connect("clicked", self.choose_video)
-        row.append(choose)
+        self.choose = Gtk.Button(label="Elegir vídeo…")
+        self.choose.connect("clicked", self.choose_video)
+        self.remove = Gtk.Button(label="Retirar vídeo")
+        self.remove.connect("clicked", lambda *args: self.select_path(None))
+        row.append(self.choose)
         row.append(self.file_label)
+        row.append(self.remove)
         root.append(row)
-        if not demo:
-            root.append(label("Proyecto (administra perfiles en la interfaz WebView)"))
-            self.project = dropdown(["Selecciona un proyecto"])
-            self.project.connect("notify::selected", self.project_changed)
-            root.append(self.project)
+        root.append(label("Proyecto" if demo else "Proyecto (administra perfiles en WebView)"))
+        self.project = dropdown(["Selecciona un proyecto"])
+        self.project.connect("notify::selected", self.project_changed)
+        root.append(self.project)
         grid = Gtk.Grid(column_spacing=12, row_spacing=6)
         caps = capabilities()
         self.model = dropdown([caps["model"]])
@@ -102,15 +107,20 @@ class Playground(Gtk.ApplicationWindow):
         self.fps = Gtk.Entry(placeholder_text="Sin especificar")
         self.fps.set_input_purpose(Gtk.InputPurpose.NUMBER)
         self.fps.set_width_chars(10)
+        self.media_controls = []
         for i, (name, control) in enumerate((("Modelo", self.model), ("Modo", self.mode),
                                              ("Pensamiento", self.thinking), ("Resolución", self.resolution),
                                              ("FPS opcionales", self.fps))):
-            grid.attach(label(name), i % 3, (i // 3) * 2, 1, 1)
+            caption = label(name)
+            grid.attach(caption, i % 3, (i // 3) * 2, 1, 1)
             grid.attach(control, i % 3, (i // 3) * 2 + 1, 1, 1)
             control.set_hexpand(True)
+            if control in (self.mode, self.resolution, self.fps):
+                self.media_controls.extend((caption, control))
         root.append(grid)
         self.mode.connect("notify::selected", self.mode_changed)
         self.mode_changed()
+        self.update_input_controls()
         root.append(label("Instrucción"))
         self.prompt = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
         self.prompt.get_buffer().connect("changed", lambda *args: self.refresh_actions())
@@ -197,7 +207,16 @@ class Playground(Gtk.ApplicationWindow):
         if not enabled:
             self.fps.set_text("")
 
+    def update_input_controls(self):
+        for control in self.media_controls:
+            control.set_visible(self.path is not None)
+        self.remove.set_visible(self.path is not None)
+
     def options(self):
+        if self.path is None:
+            opts = Options(model=selected(self.model), thinking=selected(self.thinking))
+            effective_options(opts, "text")
+            return opts
         raw = self.fps.get_text().strip() if self.fps.get_sensitive() else ""
         opts = Options(model=selected(self.model), mode=selected(self.mode),
                        thinking=selected(self.thinking), resolution=selected(self.resolution),
@@ -206,7 +225,7 @@ class Playground(Gtk.ApplicationWindow):
         return opts
 
     def project_changed(self, *args):
-        if self.demo or not hasattr(self, '_profile_ids'):
+        if not hasattr(self, '_profile_ids'):
             return
         index = self.project.get_selected()
         try:
@@ -218,34 +237,24 @@ class Playground(Gtk.ApplicationWindow):
         except (CredentialError, OSError):
             self.configured = False
             self.key_status.set_text("No se pudo seleccionar el proyecto.")
+            self.refresh_actions()
 
     def refresh_key(self):
-        if not self.demo:
+        try:
+            data = self.store.list()
+            self._profile_ids = [None] + [p['id'] for p in data['profiles']]
+            self._profile_names = {p['id']: p['name'] for p in data['profiles']}
+            self.project.handler_block_by_func(self.project_changed)
             try:
-                data = self.store.list()
-                self._profile_ids = [None] + [p['id'] for p in data['profiles']]
-                self._profile_names = {p['id']: p['name'] for p in data['profiles']}
-                self.project.handler_block_by_func(self.project_changed)
                 self.project.set_model(Gtk.StringList.new(["Selecciona un proyecto"] + [p['name'] for p in data['profiles']]))
                 self.project.set_selected(self._profile_ids.index(data['selected']))
+            finally:
                 self.project.handler_unblock_by_func(self.project_changed)
-                self.configured = data['selected'] is not None
-                self.key_status.set_text("Proyecto seleccionado." if self.configured else "Selecciona un proyecto.")
-            except (CredentialError, OSError):
-                self.configured = False
-                self.key_status.set_text("La configuración de proyectos no está disponible.")
-            return
-        if self.demo and self.store is None:
+            self.configured = data['selected'] is not None
+            message = "Proyecto seleccionado." if self.configured else "Selecciona un proyecto."
+        except (CredentialError, OSError):
             self.configured = False
-            self.key_status.set_text("Acceso simulado · No se requiere clave.")
-            return
-        try:
-            self.configured = self.store.is_configured()
-            message = ("Clave configurada · Sin validación en línea." if self.configured
-                       else "Falta la clave. Configúrala en Ajustes de acceso.")
-        except CredentialError:
-            self.configured = False
-            message = "La configuración de acceso no es segura o no está disponible."
+            message = "La configuración de proyectos no está disponible."
         self.key_status.set_text(message)
         if self.configured:
             self.key_status.remove_css_class("warning")
@@ -253,8 +262,12 @@ class Playground(Gtk.ApplicationWindow):
             self.key_status.add_css_class("warning")
 
     def refresh_actions(self):
-        self.analyze.set_sensitive(not self.session.busy and (self.demo or self.configured)
-                                   and self.path is not None and bool(self.prompt_text().strip()))
+        self.analyze.set_sensitive(not self.session.busy and self.configured and bool(self.prompt_text().strip()))
+        self.choose.set_sensitive(not self.session.busy)
+        self.remove.set_sensitive(not self.session.busy)
+        for control in (self.project, self.model, self.mode, self.thinking, self.resolution, self.prompt):
+            control.set_sensitive(not self.session.busy)
+        self.fps.set_sensitive(not self.session.busy and selected(self.mode) != "AGENTIC")
         self.copy.set_sensitive(self.result is not None)
         self.save.set_sensitive(self.result is not None)
 
@@ -263,8 +276,18 @@ class Playground(Gtk.ApplicationWindow):
         return buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
 
     def select_path(self, path):
-        self.path = Path(path) if path and Path(path).is_file() else None
-        self.file_label.set_text(self.path.name if self.path else "Ningún vídeo seleccionado")
+        if self.session.busy:
+            return
+        if path is not None:
+            valid = video_path(str(path))
+            if valid is None:
+                self.status.set_text("Selecciona un vídeo local compatible.")
+                return
+            self.path = valid
+        else:
+            self.path = None
+        self.update_input_controls()
+        self.file_label.set_text("Entrada de vídeo · " + self.path.name if self.path else "Entrada de texto · Vídeo opcional")
         self.refresh_actions()
 
     def choose_video(self, *args):
@@ -284,57 +307,11 @@ class Playground(Gtk.ApplicationWindow):
         dialog.open(self, None, done)
 
     def settings(self, *args):
-        if not self.demo:
-            self.status.set_text("Administra los perfiles en la interfaz WebView principal.")
-            return
-        if self.demo and self.store is None:
-            self.status.set_text("La simulación no utiliza credenciales.")
-            return
-        if self._settings is not None:
-            self._settings.present()
-            return
-        dialog = Gtk.Window(title="Ajustes de acceso", transient_for=self, modal=True)
-        self._settings = dialog
-        dialog.set_default_size(380, -1)
-        content = box()
-        margins(content, 18)
-        dialog.set_child(content)
-        content.append(label("Nueva clave de API", wrap=True))
-        entry = Gtk.Entry(visibility=False, activates_default=True)
-        entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
-        content.append(entry)
-        message = label("Se guardará de forma privada en este equipo.", wrap=True)
-        content.append(message)
-        save = Gtk.Button(label="Guardar clave")
-        save.add_css_class("suggested-action")
-        content.append(save)
-        dialog.set_default_widget(save)
-        def close(*unused):
-            entry.set_text("")
-            self._settings = None
-            return False
-        dialog.connect("close-request", close)
-        def submit(*unused):
-            try:
-                self.store.save(Credential(entry.get_text().strip()))
-            except CredentialError:
-                message.set_text("No se pudo guardar. Revisa el formato y los permisos.")
-                entry.set_text("")
-                return
-            except OSError:
-                message.set_text("No se pudo guardar la clave.")
-                entry.set_text("")
-                return
-            entry.set_text("")
-            self.refresh_key()
-            self.refresh_actions()
-            dialog.close()
-        save.connect("clicked", submit)
-        dialog.present()
-        return dialog, entry, save
+        self.status.set_text("La simulación usa proyectos ficticios en memoria." if self.demo
+                             else "Administra los perfiles en la interfaz WebView principal.")
 
     def analyze_clicked(self, *args):
-        if self.session.busy or not (self.demo or self.configured) or not self.path or not self.prompt_text().strip():
+        if self.session.busy or not self.configured or not self.prompt_text().strip():
             return
         try:
             opts = self.options()
@@ -343,11 +320,12 @@ class Playground(Gtk.ApplicationWindow):
             return
         dispatch = None
         project_label = None
+        ident = self._profile_ids[self.project.get_selected()]
+        project_label = self._profile_names.get(ident)
         if not self.demo:
-            ident = self._profile_ids[self.project.get_selected()]
             try:
                 credential = self.store.load_profile(ident)
-                project_label = self._profile_names[ident]
+                project_label = credential.redact(project_label)
             except (CredentialError, OSError, KeyError):
                 self.status.set_text("No se pudo cargar la clave del proyecto seleccionado.")
                 return

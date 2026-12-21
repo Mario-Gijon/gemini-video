@@ -24,11 +24,14 @@ def video_path(value):
         return None
 
 
-def parse_options(data):
-    if not isinstance(data, dict) or set(data) != {"model", "mode", "thinking", "resolution", "fps"}:
+def parse_options(data, input_type="video"):
+    required = ({"model", "thinking"} if input_type == "text"
+                else {"model", "mode", "thinking", "resolution", "fps"})
+    if (input_type not in {"text", "video"} or not isinstance(data, dict)
+            or not required <= set(data) or set(data) - required - {"max_output_tokens"}):
         raise ValueError("Invalid options")
     options = Options(**data)
-    effective_options(options)
+    effective_options(options, input_type)
     return options
 
 
@@ -112,6 +115,15 @@ class Bridge:
             return
         self._select(files[0].get("pywebviewFullPath"))
 
+    def remove_video(self):
+        with self._lock:
+            if self._session.busy or self._dialog or self._path is None:
+                return False
+            self._path = None
+            self._status = "Vídeo retirado · Entrada de texto."
+            self._changed()
+            return True
+
     def _begin_dialog(self):
         with self._lock:
             if self._dialog or self._session.busy:
@@ -186,11 +198,11 @@ class Bridge:
     def analyze(self, prompt, data):
         with self._lock:
             if (self._dialog or self._session.busy or not self._configured
-                    or not self._path or not video_path(str(self._path))
+                    or self._path is not None and not video_path(str(self._path))
                     or not isinstance(prompt, str) or not prompt.strip()):
                 return False
             try:
-                options = parse_options(data)
+                options = parse_options(data, "video" if self._path is not None else "text")
             except (ValueError, TypeError, KeyError):
                 self._status = "Opciones no válidas. Revisa los valores."
                 self._changed()
@@ -208,7 +220,8 @@ class Bridge:
                 lambda path, prompt, options, progress: live_run(path, prompt, options, progress, credential=credential))
             self._phase = "starting"
             self._status = "Iniciando…"
-            if not self._session.start(self._path, prompt, options, dispatch=dispatch, project_label=profile['name']):
+            label = credential.redact(profile['name']) if credential else profile['name']
+            if not self._session.start(self._path, prompt, options, dispatch=dispatch, project_label=label):
                 self._phase = "idle"
                 self._status = "No se pudo iniciar el análisis."
                 self._changed()

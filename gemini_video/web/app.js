@@ -97,10 +97,12 @@ function renderMarkdown(text) {
   byId('output').replaceChildren(fragment);
 }
 function options() {
+  const common = {model: byId('model').value, thinking: byId('thinking').value};
+  if (!current.filename) return common;
   const mode = byId('mode').value;
   const raw = byId('fps').value.trim();
-  return {model: byId('model').value, mode, thinking: byId('thinking').value,
-    resolution: byId('resolution').value, fps: mode === 'AGENTIC' || !raw ? null : Number(raw)};
+  return {...common, mode, resolution: byId('resolution').value,
+    fps: mode === 'AGENTIC' || !raw ? null : Number(raw)};
 }
 function modeChanged() {
   const disabled = byId('mode').value === 'AGENTIC';
@@ -109,7 +111,7 @@ function modeChanged() {
 }
 function actions() {
   byId('analyze').disabled = !current || current.busy || !current.configured
-    || !current.filename || !byId('prompt').value.trim();
+    || !byId('prompt').value.trim();
 }
 function fill(id, values, selected) {
   byId(id).replaceChildren(...values.map(value => {
@@ -134,6 +136,12 @@ function apply(state) {
     byId('demo').hidden = !state.demo;
     byId('access').textContent = state.access;
     byId('filename').textContent = state.filename || 'Ningún vídeo seleccionado';
+    byId('input-kind').textContent = state.filename ? 'Entrada de vídeo' : 'Entrada de texto';
+    byId('video-help').textContent = state.filename ? 'Puedes cambiar o retirar el vídeo' : 'Vídeo opcional · Arrástralo aquí o selecciónalo';
+    byId('remove-video').hidden = !state.filename;
+    byId('remove-video').disabled = state.busy;
+    for (const id of ['mode-field', 'resolution-field', 'fps-field']) byId(id).hidden = !state.filename;
+    byId('prompt').placeholder = state.filename ? 'Describe qué quieres analizar en el vídeo…' : 'Escribe una instrucción…';
     byId('status').textContent = state.status;
     byId('choose').disabled = state.busy;
     byId('settings').disabled = false;
@@ -184,7 +192,7 @@ async function invoke(operation) {
 function analyze() {
   if (byId('analyze').disabled) return;
   const fps = byId('fps');
-  if (!fps.disabled && fps.value && (!fps.checkValidity() || Number(fps.value) <= 0)) {
+  if (current.filename && !fps.disabled && fps.value && (!fps.checkValidity() || Number(fps.value) <= 0)) {
     byId('status').textContent = 'FPS debe ser mayor que 0 y hasta 24.';
     fps.focus(); return;
   }
@@ -197,6 +205,7 @@ byId('prompt').addEventListener('keydown', event => {
 });
 byId('analyze').addEventListener('click', analyze);
 byId('choose').addEventListener('click', () => invoke(() => api().choose_video()));
+byId('remove-video').addEventListener('click', () => invoke(() => api().remove_video()));
 byId('copy').addEventListener('click', () => invoke(() => api().copy_result()));
 byId('save').addEventListener('click', () => invoke(() => api().save_result()));
 const dialog = byId('settings-dialog');

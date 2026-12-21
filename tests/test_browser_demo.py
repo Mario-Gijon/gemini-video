@@ -8,6 +8,35 @@ from gemini_video.options import capabilities
 
 
 class BrowserDemoTests(unittest.TestCase):
+    def test_text_scenarios_and_reset(self):
+        opts = {'model': capabilities()['model'], 'thinking': 'LOW'}
+        with patch('gemini_video.web_bridge.ProfileStore', side_effect=AssertionError), \
+             patch('gemini_video.session.make_sdk_client', side_effect=AssertionError), \
+             patch('socket.socket.connect', side_effect=AssertionError):
+            bridge = DemoBridge()
+            self.assertFalse(bridge.analyze('texto', opts, 'success'))
+            bridge.profile_action('add', name='Proyecto ficticio')
+            bridge.profile_action('select', bridge.state()['profiles'][0]['id'])
+            self.assertTrue(bridge.select('ejemplo.mp4', 'video/mp4'))
+            self.assertTrue(bridge.remove_video())
+            for scenario in ('success', 'partial', 'error'):
+                self.assertTrue(bridge.analyze('texto', opts, scenario))
+                limit = time.monotonic() + 3
+                while bridge.state()['busy'] and time.monotonic() < limit:
+                    time.sleep(.02)
+                self.assertFalse(bridge.state()['busy'])
+                if scenario == 'error':
+                    self.assertIsNone(bridge.export())
+                else:
+                    data = bridge.export()['metadata']
+                    self.assertEqual(data['input_type'], 'text')
+                    self.assertEqual(data['project'], 'Proyecto ficticio')
+                    self.assertEqual(data['partial'], scenario == 'partial')
+                    self.assertNotIn('media_processing', data['options'])
+                    self.assertIsNone(data['seconds']['upload'])
+                    self.assertIsNone(data['cost_estimate']['estimated_usd'])
+                    self.assertNotIn('key', repr(data).lower())
+
     def test_isolated_fixtures_and_options(self):
         with patch('gemini_video.web_bridge.CredentialStore', side_effect=AssertionError('store')), \
              patch('gemini_video.web_bridge.live_run', side_effect=AssertionError('live')):
