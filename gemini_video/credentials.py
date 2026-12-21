@@ -11,12 +11,26 @@ class CredentialError(Exception):
     """A safe message suitable for display."""
 
 
+class CredentialFormatError(CredentialError):
+    """The supplied credential has an invalid format."""
+
+
+class CredentialEmptyError(CredentialFormatError):
+    """The supplied credential is empty."""
+
+
+class StorageError(CredentialError):
+    """Private credential storage is inaccessible or unsafe."""
+
+
 class Credential:
     __slots__ = ("_value",)
 
     def __init__(self, value: str):
+        if value == '':
+            raise CredentialEmptyError("Empty credential.")
         if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", value):
-            raise CredentialError("Invalid credential format.")
+            raise CredentialFormatError("Invalid credential format.")
         self._value = value
 
     def __repr__(self):
@@ -67,12 +81,12 @@ class CredentialStore:
             fd = child
             info = os.fstat(fd)
             if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                raise CredentialError("Credential directory must be owned by you with mode 0700.")
+                raise StorageError("Credential directory must be owned by you with mode 0700.")
             yield fd
         except FileNotFoundError:
             raise CredentialError("Credential settings not found.") from None
         except OSError:
-            raise CredentialError("Credential settings are inaccessible or unsafe.") from None
+            raise StorageError("Credential settings are inaccessible or unsafe.") from None
         finally:
             if fd is not None:
                 os.close(fd)

@@ -3,7 +3,7 @@ from pathlib import Path
 from threading import RLock
 import os
 
-from .credentials import Credential, CredentialError, CredentialStore
+from .credentials import Credential, CredentialError, CredentialEmptyError, CredentialFormatError, StorageError, CredentialStore
 from .profiles import ProfileStore, MemoryProfiles
 from .export import ExportError, save_result
 from .options import Options, capabilities, effective_options
@@ -49,6 +49,7 @@ class Bridge:
         self._status = "Listo"
         self._phase = "idle"
         self._revision = 0
+        self._profile_error = None
         self._refresh_access()
         self._session = Session(dispatch or (demo_run if demo else live_run), self._schedule,
                                 self._progress, self._done)
@@ -144,7 +145,8 @@ class Bridge:
                 "cleanup_failed": r.cleanup_failed,
             }
             return {"revision": self._revision, "demo": self._demo, "configured": self._configured,
-                    "access": self._access, "profiles": self._profiles, "selected": self._selected, "filename": self._path.name if self._path else None,
+                    "access": self._access, "profiles": self._profiles, "selected": self._selected,
+                    "profile_error": self._profile_error, "filename": self._path.name if self._path else None,
                     "busy": self._session.busy, "phase": self._phase, "status": self._status,
                     "result": result, "capabilities": capabilities()}
 
@@ -171,29 +173,47 @@ class Bridge:
 
     def profile_action(self, action, ident=None, name=None, key=None):
         with self._lock:
+            self._profile_error = None
             if self._store is None or (self._demo and key is not None):
+                self._profile_error = 'profile_state'
+                self._changed()
                 return False
+            def credential():
+                if not isinstance(key, str):
+                    raise CredentialFormatError('Invalid credential format.')
+                return Credential(key.strip())
+
             try:
                 if action == 'add':
                     if self._demo:
                         self._store.add(name)
                     else:
-                        self._store.add(name, Credential(key.strip()))
+                        self._store.add(name, credential())
                 elif action == 'select':
                     self._store.select(ident or None)
                 elif action == 'rename':
                     self._store.rename(ident, name)
                 elif action == 'replace' and not self._demo:
-                    self._store.replace(ident, Credential(key.strip()))
+                    self._store.replace(ident, credential())
                 elif action == 'delete':
                     self._store.delete(ident)
                 else:
+                    self._profile_error = 'profile_state'
+                    self._changed()
                     return False
                 self._refresh_access()
                 self._changed()
                 return True
-            except (CredentialError, OSError, TypeError, AttributeError, ValueError):
-                return False
+            except CredentialEmptyError:
+                self._profile_error = 'key_empty'
+            except CredentialFormatError:
+                self._profile_error = 'key_format'
+            except (StorageError, OSError):
+                self._profile_error = 'storage_permissions'
+            except (CredentialError, TypeError, AttributeError, ValueError):
+                self._profile_error = 'profile_state'
+            self._changed()
+            return False
 
     def analyze(self, prompt, data):
         with self._lock:

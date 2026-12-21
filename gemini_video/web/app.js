@@ -209,10 +209,23 @@ byId('remove-video').addEventListener('click', () => invoke(() => api().remove_v
 byId('copy').addEventListener('click', () => invoke(() => api().copy_result()));
 byId('save').addEventListener('click', () => invoke(() => api().save_result()));
 const dialog = byId('settings-dialog');
+function profileError(code) {
+  return ({
+    key_empty: 'Introduce una clave para continuar.',
+    key_format: 'La clave tiene un formato no válido. Revisa el formato e inténtalo de nuevo.',
+    storage_permissions: 'No se pudo acceder al almacenamiento privado. Revisa sus permisos y disponibilidad.',
+    profile_state: 'No se pudo actualizar el proyecto. Revisa los datos y el estado de los proyectos.'
+  })[code] || 'No se pudo actualizar el proyecto.';
+}
 byId('project').addEventListener('change', async () => {
-  try { await api().profile_action('select', byId('project').value || null, null, null); }
-  catch (_) { byId('status').textContent = 'No se pudo seleccionar el proyecto.'; }
+  let error = '';
+  try {
+    const ok = await api().profile_action('select', byId('project').value || null, null, null);
+    if (!ok) error = profileError((await api().state()).profile_error);
+  }
+  catch (_) { error = 'No se pudo seleccionar el proyecto.'; }
   revision = -1; await refresh();
+  if (error) byId('status').textContent = error;
 });
 byId('settings').addEventListener('click', () => {
   const demo = current && current.demo;
@@ -234,7 +247,8 @@ for (const [button, action] of [['add-project','add'], ['rename-project','rename
     if (action === 'delete' && (!id || !window.confirm('¿Eliminar este proyecto y su clave?'))) return;
     try {
       const ok = await api().profile_action(action, id, name, current.demo ? null : key);
-      byId('key-status').textContent = ok ? 'Proyecto actualizado.' : 'No se pudo actualizar. Revisa los datos y permisos.';
+      const state = await api().state();
+      byId('key-status').textContent = ok ? 'Proyecto actualizado.' : profileError(state.profile_error);
       if (ok) { byId('project-name').value = ''; await refresh(); }
     } catch (_) { byId('key-status').textContent = 'No se pudo actualizar el proyecto.'; }
   });

@@ -5,7 +5,7 @@ import re
 import secrets
 import stat
 
-from .credentials import Credential, CredentialError, CredentialStore
+from .credentials import Credential, CredentialError, CredentialStore, StorageError
 
 _ID = re.compile(r"[0-9a-f]{32}")
 
@@ -24,7 +24,7 @@ class ProfileStore(CredentialStore):
         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
-            raise CredentialError("Profile file is unsafe.")
+            raise StorageError("Profile file is unsafe.")
 
     @classmethod
     def _read_file(cls, fd, name, limit):
@@ -33,7 +33,7 @@ class ProfileStore(CredentialStore):
             info = os.fstat(f)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or info.st_size > limit):
-                raise CredentialError("Profile file is unsafe.")
+                raise StorageError("Profile file is unsafe.")
             return os.read(f, limit + 1)
         finally:
             os.close(f)
