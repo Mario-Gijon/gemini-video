@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 
-def isolated(capture, wayland=False):
+def isolated(capture, wayland=False, default_entrypoint=False, catalog_only=False):
     with tempfile.TemporaryDirectory(prefix="gv-rv2-", ignore_cleanup_errors=True) as tmp:
         base = Path(tmp)
         runtime = base / "runtime"
@@ -28,6 +28,10 @@ def isolated(capture, wayland=False):
                  str(Path(__file__).resolve()), "--inside", str(fixture)]
         if capture:
             inner.append("--capture")
+        if default_entrypoint:
+            inner.append("--default-entrypoint")
+        if catalog_only:
+            inner.append("--catalog-only")
         if not wayland:
             return subprocess.run(["xvfb-run", "-a", *inner], cwd=ROOT, env=env, timeout=100).returncode
         config = base / "sway.conf"
@@ -56,15 +60,23 @@ def isolated(capture, wayland=False):
                     compositor.wait()
 
 
-def inside(fixture, capture):
+def inside(fixture, capture, default_entrypoint=False, catalog_only=False):
     import gi
     gi.require_version("Gtk", "3.0")
     from gi.repository import GLib, Gtk
     from unittest.mock import patch
+    from contextlib import nullcontext
     from gemini_video import __main__, webview_app
+    from gemini_video.web_bridge import Bridge, fixture_models
 
     window = bridge = None
     outcome = {"ok": False}
+    catalog_calls = []
+
+    def synthetic_catalog(credential):
+        assert credential is None
+        catalog_calls.append(True)
+        return fixture_models(None, "default" if len(catalog_calls) == 1 else "flash")
 
     def wait_for(check, description, timeout=15):
         deadline = time.monotonic() + timeout
@@ -129,7 +141,49 @@ def inside(fixture, capture):
         try:
             wait_for(lambda: window.events.loaded.is_set(), "load")
             wait_for(lambda: js("!!document.getElementById('mode').options.length"), "bridge")
-            assert js("Object.keys(window.pywebview.api).sort().join(',') === 'analyze,choose_video,copy_result,profile_action,remove_video,save_access,save_result,state'")
+            if catalog_only:
+                for width, height in ((480, 540), (760, 640), (1180, 800)):
+                    window.resize(width, height)
+                    wait_for(lambda: js("Math.abs(innerWidth - " + str(width) + ") <= 24"), "resize")
+                    assert js("document.documentElement.scrollWidth <= innerWidth")
+                for name in ("Proyecto A ficticio", "Proyecto B ficticio"):
+                    js("document.getElementById('settings').click(); document.getElementById('project-name').value=" +
+                       repr(name) + "; document.getElementById('add-project').click(); true")
+                    wait_for(lambda: len(bridge.state()["profiles"]) == (1 if " A " in name else 2), "add profile")
+                    js("document.getElementById('close-settings').click(); true")
+                a, b = [p["id"] for p in bridge.state()["profiles"]]
+                def select_profile(ident):
+                    wait_for(lambda: js("Array.from(document.getElementById('project').options).some(o => o.value === '" + ident + "')"), "profile rendered")
+                    js("document.getElementById('project').value='" + ident + "'; document.getElementById('project').dispatchEvent(new Event('change')); true")
+                    wait_for(lambda: bridge.state()["selected"] == ident, "profile selected")
+                select_profile(a)
+                assert not catalog_calls
+                wait_for(lambda: js("current && current.selected === '" + a + "' && !document.getElementById('update-models').disabled"), "catalog button enabled")
+                js("document.getElementById('update-models').click(); true")
+                wait_for(lambda: bridge.state()["catalog"]["loaded"], "catalog A")
+                assert len(catalog_calls) == 1
+                wait_for(lambda: js("document.getElementById('model').options.length === 3"), "models rendered")
+                js("document.getElementById('model').value='gemini-3.8-flash'; document.getElementById('model').dispatchEvent(new Event('change')); true")
+                wait_for(lambda: bridge.state()["catalog"]["selected"] == "gemini-3.8-flash", "model A")
+                wait_for(lambda: js("document.getElementById('thinking-field').hidden"), "generic controls")
+                select_profile(b)
+                assert not bridge.state()["catalog"]["loaded"] and len(catalog_calls) == 1
+                wait_for(lambda: js("current && current.selected === '" + b + "' && !document.getElementById('update-models').disabled"), "project B rendered")
+                js("document.getElementById('update-models').click(); true")
+                wait_for(lambda: bridge.state()["catalog"]["loaded"], "catalog B")
+                assert len(catalog_calls) == 2
+                assert "gemini-helium" not in [m["model"] for m in bridge.state()["catalog"]["models"]]
+                select_profile(a)
+                wait_for(lambda: js("document.getElementById('model').value === 'gemini-3.8-flash'"), "restore A")
+                assert len(catalog_calls) == 2
+                wait_for(lambda: js("current && current.selected === '" + a + "'"), "project A rendered")
+                js("document.getElementById('prompt').value='Texto ficticio'; document.getElementById('prompt').dispatchEvent(new Event('input')); document.getElementById('analyze').click(); true")
+                wait_for(lambda: bridge._result and bridge._result.options.model == "gemini-3.8-flash", "selected model result")
+                assert bridge._result.estimate.status == "unavailable"
+                outcome["ok"] = True
+                print("PASS: default entrypoint, WebKit three widths, manual catalog refresh and project switching", flush=True)
+                return
+            assert js("Object.keys(window.pywebview.api).sort().join(',') === 'analyze,choose_video,copy_result,profile_action,remove_video,save_access,save_result,select_model,state,update_models'")
             from webview.dom import _dnd_state
             wait_for(lambda: _dnd_state["num_listeners"] > 0, "native drop registration")
             assert js("document.getElementById('fps').disabled")
@@ -207,8 +261,11 @@ def inside(fixture, capture):
             window.destroy()
 
     original_run = webview_app.run
-    with patch.object(webview_app, "run", side_effect=lambda **kwargs: original_run(_test=run_checks, **kwargs)), \
-            patch.object(sys, "argv", ["gemini_video", "--webview-demo"]):
+    fixture_bridge = (patch.object(webview_app, "Bridge", side_effect=lambda **_: Bridge(
+        demo=True, catalog_loader=synthetic_catalog if catalog_only else None))
+                      if default_entrypoint or catalog_only else nullcontext())
+    with fixture_bridge, patch.object(webview_app, "run", side_effect=lambda **kwargs: original_run(_test=run_checks, **kwargs)), \
+            patch.object(sys, "argv", ["gemini_video"] if default_entrypoint else ["gemini_video", "--webview-demo"]):
         __main__.main()
     return 0 if outcome["ok"] else 1
 
@@ -218,5 +275,8 @@ if __name__ == "__main__":
     parser.add_argument("--inside", type=Path)
     parser.add_argument("--capture", action="store_true")
     parser.add_argument("--wayland", action="store_true")
+    parser.add_argument("--default-entrypoint", action="store_true", help="Probar el inicio predeterminado con un puente sintético")
+    parser.add_argument("--catalog-only", action="store_true", help="Probar el catálogo sin diálogos nativos")
     args = parser.parse_args()
-    raise SystemExit(inside(args.inside, args.capture) if args.inside else isolated(args.capture, args.wayland))
+    raise SystemExit(inside(args.inside, args.capture, args.default_entrypoint, args.catalog_only) if args.inside
+                     else isolated(args.capture, args.wayland, args.default_entrypoint, args.catalog_only))

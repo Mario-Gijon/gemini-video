@@ -43,10 +43,11 @@
             <label>Proyecto<select id="project"></select></label>
             <label>Modelo<select id="model"></select></label>
             <label id="mode-field" hidden>Modo<select id="mode"></select></label>
-            <label>Razonamiento<select id="thinking"></select></label>
+            <label id="thinking-field">Razonamiento<select id="thinking"></select></label>
             <label id="resolution-field" hidden>Resolución<select id="resolution"></select></label>
             <label id="fps-field" hidden>FPS opcionales<input id="fps" type="number" min="0" max="24" step="any" placeholder="Sin especificar" disabled></label>
           </div>
+          <div class="catalog-actions"><button id="update-models" class="secondary" disabled>Actualizar modelos</button><span id="model-status" class="status" role="status" aria-live="polite"></span></div>
           <label class="prompt-label">Instrucción<textarea id="prompt" rows="5" placeholder="Escribe una instrucción…"></textarea></label>
           <div class="action"><button id="analyze" class="primary" disabled>✦ Analizar</button><span class="status" id="status" role="status" aria-live="polite">Conectando…</span></div>
         </section>

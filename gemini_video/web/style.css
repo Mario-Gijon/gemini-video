@@ -63,6 +63,7 @@ select, input, textarea { width: 100%; min-width: 0; background: #151518; paddin
 input:disabled { opacity: .5; }
 textarea { resize: vertical; min-height: 95px; line-height: 1.5; }
 .action, .buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.catalog-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: -5px 0 15px; }
 .action { margin-top: 15px; }
 .status { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .output-stack { display: grid; gap: 16px; min-width: 0; }

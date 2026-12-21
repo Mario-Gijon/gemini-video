@@ -80,7 +80,7 @@ def estimate_text_cost() -> Estimate:
 
 def estimate_cost(usage: dict, model: str, mode: str, tier: str = "standard") -> Estimate:
     if model != TARIFF["model"] or tier != "standard" or usage.get("service_tier") not in (None, "standard"):
-        return Estimate("unavailable", {}, ("No matching tariff for the effective model and tier.",))
+        return Estimate("unavailable", {}, ("No matching tariff for the effective model and tier.",), False)
     components = {}
     reasons = []
     rate = {k: Decimal(v) / Decimal(1_000_000) for k, v in TARIFF["per_million"].items()}

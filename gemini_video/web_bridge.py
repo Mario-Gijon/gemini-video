@@ -1,16 +1,35 @@
 """Narrow webview boundary. Paths enter only through native dialogs or native drops."""
 from pathlib import Path
 from threading import RLock
+from threading import Thread
+import hashlib
+import hmac
 import os
+import secrets
 
 from .credentials import ProfileCredential, CredentialError, CredentialEmptyError, CredentialFormatError, StorageError, CredentialStore
 from .profiles import ProfileStore, MemoryProfiles
 from .export import ExportError, save_result
-from .options import Options, capabilities, effective_options
+from .options import MODEL, FLASH, Options, capabilities, effective_options
+from .catalog import Entry, list_models, filter_models
 from .session import Session, demo_run, live_run
 from .ui_text import ERRORS, format_metrics
 
 VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpeg", ".mpg", ".wmv", ".flv", ".3gp"}
+
+
+def fixture_models(_credential=None, scenario="default"):
+    """Synthetic metadata only, shared by the offline WebView and browser."""
+    names = {
+        "default": (MODEL, FLASH, "synthetic-text"),
+        "flash": (FLASH, "synthetic-text"),
+        "text": ("synthetic-text",),
+        "empty": (),
+    }
+    if scenario not in names:
+        raise ValueError("Synthetic catalog failure")
+    return filter_models({"name": "models/" + m, "supported_actions": ["generateContent"]}
+                         for m in names[scenario])
 
 
 def video_path(value):
@@ -24,7 +43,15 @@ def video_path(value):
         return None
 
 
-def parse_options(data, input_type="video"):
+def parse_options(data, input_type="video", allowed_models=(MODEL,)):
+    if not isinstance(data, dict) or data.get("model") not in allowed_models:
+        raise ValueError("Invalid model")
+    if data["model"] != MODEL:
+        if set(data) != {"model"}:
+            raise ValueError("Unsupported model controls")
+        options = Options(model=data["model"], mode=None, thinking=None, resolution=None, discovered=True)
+        effective_options(options, input_type)
+        return options
     required = ({"model", "thinking"} if input_type == "text"
                 else {"model", "mode", "thinking", "resolution", "fps"})
     if (input_type not in {"text", "video"} or not isinstance(data, dict)
@@ -36,7 +63,7 @@ def parse_options(data, input_type="video"):
 
 
 class Bridge:
-    def __init__(self, *, demo=False, store=None, dispatch=None):
+    def __init__(self, *, demo=False, store=None, dispatch=None, catalog_loader=None):
         self._lock = RLock()
         self._demo = demo
         self._store = store if store is not None else (MemoryProfiles() if demo else ProfileStore())
@@ -50,6 +77,13 @@ class Bridge:
         self._phase = "idle"
         self._revision = 0
         self._profile_error = None
+        self._catalog_loader = catalog_loader or (fixture_models if demo else list_models)
+        self._catalog_entries = {}
+        self._catalog_identities = {}
+        self._identity_salt = secrets.token_bytes(32)
+        self._catalog_epoch = 0
+        self._catalog_loading = False
+        self._catalog_status = ""
         self._refresh_access()
         self._session = Session(dispatch or (demo_run if demo else live_run), self._schedule,
                                 self._progress, self._done)
@@ -71,6 +105,129 @@ class Bridge:
 
     def _changed(self):
         self._revision += 1
+
+    def _identity(self, credential):
+        if self._demo:
+            return b"synthetic"
+        return hmac.digest(self._identity_salt, credential.sdk_value().encode("utf-8", "surrogatepass"), hashlib.sha256)
+
+    def _credential(self, ident):
+        return None if self._demo else self._store.load_profile(ident)
+
+    def _invalidate_request(self):
+        self._catalog_epoch += 1
+        self._catalog_loading = False
+        self._catalog_status = ""
+
+    def _forget_catalog(self, ident):
+        self._catalog_entries.pop(ident, None)
+        self._catalog_identities.pop(ident, None)
+
+    def _check_identity(self, ident, credential):
+        if ident in self._catalog_identities and not hmac.compare_digest(
+                self._catalog_identities[ident], self._identity(credential)):
+            self._forget_catalog(ident)
+            self._invalidate_request()
+            return False
+        return True
+
+    def _entry(self):
+        return self._catalog_entries.get(self._selected) or Entry()
+
+    def _catalog_state(self):
+        return {**self._entry().public(), "loading": self._catalog_loading, "status": self._catalog_status}
+
+    def select_model(self, model):
+        with self._lock:
+            if not self._selected or self._session.busy:
+                return False
+            if self._selected in self._catalog_identities:
+                try:
+                    if not self._check_identity(self._selected, self._credential(self._selected)):
+                        self._changed()
+                        return False
+                except (CredentialError, OSError):
+                    self._forget_catalog(self._selected)
+                    self._invalidate_request()
+                    self._changed()
+                    return False
+            entry = self._catalog_entries.get(self._selected)
+            if entry is None:
+                return model == MODEL
+            ok = entry.select(model)
+            if ok:
+                self._changed()
+            return ok
+
+    def update_models(self):
+        """Explicit discovery only. No generation or automatic refresh."""
+        return self._update_models(self._catalog_loader)
+
+    def _update_models(self, loader):
+        with self._lock:
+            if not self._selected or self._catalog_loading or self._session.busy:
+                return False
+            ident = self._selected
+            try:
+                credential = self._credential(ident)
+                self._check_identity(ident, credential)
+                identity = self._identity(credential)
+            except (CredentialError, OSError):
+                self._forget_catalog(ident)
+                self._invalidate_request()
+                self._catalog_status = "No se pudo consultar el catálogo del proyecto."
+                self._changed()
+                return False
+            self._invalidate_request()
+            epoch = self._catalog_epoch
+            self._catalog_identities[ident] = identity
+            self._catalog_loading = True
+            self._catalog_status = "Consultando modelos del proyecto…"
+            self._changed()
+
+            def run():
+                try:
+                    models = tuple(loader(credential))
+                except Exception:
+                    models = None
+                with self._lock:
+                    if epoch != self._catalog_epoch or ident != self._selected:
+                        return
+                    try:
+                        stored = self._store.list()
+                        if stored["selected"] != ident or not any(p["id"] == ident for p in stored["profiles"]):
+                            self._invalidate_request()
+                            self._forget_catalog(ident)
+                            self._refresh_access()
+                            self._changed()
+                            return
+                        current_key = self._credential(ident)
+                        if not self._check_identity(ident, current_key):
+                            self._changed()
+                            return
+                    except (CredentialError, OSError):
+                        self._forget_catalog(ident)
+                        self._invalidate_request()
+                        self._catalog_status = "No se pudo consultar el catálogo del proyecto."
+                        self._changed()
+                        return
+                    self._catalog_loading = False
+                    if models is None:
+                        self._catalog_status = "No se pudo consultar el catálogo del proyecto."
+                    else:
+                        entry = self._catalog_entries.setdefault(ident, Entry())
+                        entry.update(models)
+                        self._catalog_status = ("Catálogo actualizado." if models
+                                                else "No hay modelos compatibles en el catálogo.")
+                    self._changed()
+            try:
+                Thread(target=run, name="model-catalog", daemon=True).start()
+            except RuntimeError:
+                self._catalog_loading = False
+                self._catalog_status = "No se pudo consultar el catálogo del proyecto."
+                self._changed()
+                return False
+            return True
 
     def _schedule(self, callback, *args):
         with self._lock:
@@ -148,7 +305,7 @@ class Bridge:
                     "access": self._access, "profiles": self._profiles, "selected": self._selected,
                     "profile_error": self._profile_error, "filename": self._path.name if self._path else None,
                     "busy": self._session.busy, "phase": self._phase, "status": self._status,
-                    "result": result, "capabilities": capabilities()}
+                    "result": result, "capabilities": capabilities(), "catalog": self._catalog_state()}
 
     def choose_video(self):
         if not self._begin_dialog():
@@ -200,6 +357,17 @@ class Bridge:
                     self._changed()
                     return False
                 self._refresh_access()
+                if action == 'select':
+                    self._invalidate_request()
+                    if self._selected in self._catalog_identities:
+                        try:
+                            self._check_identity(self._selected, self._credential(self._selected))
+                        except (CredentialError, OSError):
+                            self._forget_catalog(self._selected)
+                if action in ('replace', 'delete'):
+                    self._forget_catalog(ident)
+                    if self._selected == ident or action == 'delete':
+                        self._invalidate_request()
                 self._changed()
                 return True
             except CredentialEmptyError:
@@ -220,7 +388,10 @@ class Bridge:
                     or not isinstance(prompt, str) or not prompt.strip()):
                 return False
             try:
-                options = parse_options(data, "video" if self._path is not None else "text")
+                options = parse_options(data, "video" if self._path is not None else "text",
+                                        self._entry().available())
+                if options.model != self._entry().selected:
+                    raise ValueError("Model not selected")
             except (ValueError, TypeError, KeyError):
                 self._status = "Opciones no válidas. Revisa los valores."
                 self._changed()
@@ -230,6 +401,10 @@ class Bridge:
                 return False
             try:
                 credential = self._store.load_profile(profile['id']) if not self._demo else None
+                if not self._check_identity(profile['id'], credential):
+                    self._status = "La clave del proyecto cambió. Revisa el modelo seleccionado."
+                    self._changed()
+                    return False
             except (CredentialError, OSError):
                 self._status = 'No se pudo cargar la clave del proyecto seleccionado.'
                 self._changed()

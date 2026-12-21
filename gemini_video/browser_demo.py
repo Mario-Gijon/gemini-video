@@ -4,11 +4,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json
 import re
-import secrets
 
 from .export import metadata
 from .session import demo_run
-from .web_bridge import Bridge, VIDEO_SUFFIXES, parse_options
+from .web_bridge import Bridge, VIDEO_SUFFIXES, parse_options, fixture_models
 from .webview_app import html_document
 from .worker import WorkerError
 
@@ -19,8 +18,6 @@ class DemoBridge(Bridge):
     def __init__(self):
         super().__init__(demo=True, dispatch=self._fixture)
         self._scenario = 'success'
-        self._profiles = []
-        self._selected = None
 
     def _fixture(self, path, prompt, options, progress):
         result = demo_run(path, prompt, options, progress)
@@ -31,27 +28,12 @@ class DemoBridge(Bridge):
         return result
 
     def profile_action(self, action, ident=None, name=None):
-        with self._lock:
-            profile = next ( (p for p in self._profiles if p['id'] == ident), None)
-            if action in ('add', 'rename') and (not isinstance(name, str) or not name.strip()
-                    or len(name) > 100 or any(ord(c) < 32 or ord(c) == 127 for c in name)):
-                return False
-            if action == 'add':
-                self._profiles.append({'id': secrets.token_hex(16), 'name': name.strip()})
-            elif action == 'select' and (ident is None or profile):
-                self._selected = ident
-            elif action == 'rename' and profile:
-                profile['name'] = name.strip()
-            elif action == 'delete' and profile:
-                self._profiles.remove(profile)
-                if self._selected == ident:
-                    self._selected = None
-            else:
-                return False
-            self._configured = self._selected is not None
-            self._access = 'Proyecto ficticio seleccionado.' if self._configured else 'Selecciona un proyecto ficticio.'
-            self._changed()
-            return True
+        return super().profile_action(action, ident, name)
+
+    def update_models(self, scenario="default"):
+        if scenario not in ("default", "flash", "text", "empty", "error"):
+            return False
+        return self._update_models(lambda credential: fixture_models(credential, scenario))
 
     def select(self, name, mime):
         with self._lock:
@@ -76,7 +58,10 @@ class DemoBridge(Bridge):
                     or scenario not in ('success', 'partial', 'error')):
                 return False
             try:
-                options = parse_options(data, 'video' if self._path is not None else 'text')
+                options = parse_options(data, 'video' if self._path is not None else 'text',
+                                        self._entry().available())
+                if options.model != self._entry().selected:
+                    raise ValueError("Model not selected")
             except (ValueError, TypeError, KeyError):
                 self._status = 'Opciones no válidas. Revisa los valores.'
                 self._changed()
@@ -149,7 +134,8 @@ def make_server():
         def do_POST(self):
             if not self.safe_request(post=True):
                 return self.reply(403)
-            if self.path not in ('/api/state', '/api/select', '/api/remove-video', '/api/analyze', '/api/export', '/api/profile'):
+            if self.path not in ('/api/state', '/api/select', '/api/remove-video', '/api/analyze', '/api/export', '/api/profile',
+                                 '/api/models', '/api/model'):
                 return self.reply(404)
             try:
                 if self.headers.get_all('Content-Length') is None or len(self.headers.get_all('Content-Length')) != 1 or self.headers.get('Transfer-Encoding'):
@@ -170,6 +156,10 @@ def make_server():
                     result = bridge.analyze(payload['prompt'], payload['options'], payload['scenario'])
                 elif self.path == '/api/profile' and set(payload) == {'action', 'id', 'name'}:
                     result = bridge.profile_action(payload['action'], payload['id'], payload['name'])
+                elif self.path == '/api/models' and set(payload) == {'scenario'}:
+                    result = bridge.update_models(payload['scenario'])
+                elif self.path == '/api/model' and set(payload) == {'model'}:
+                    result = bridge.select_model(payload['model'])
                 elif self.path == '/api/export' and not payload:
                     result = bridge.export()
                 else:

@@ -6,7 +6,7 @@
     if (!response.ok) throw new Error('Demo request failed');
     return response.json();
   };
-  let input, scenario;
+  let input, scenario, catalogScenario;
   const select = file => request('select', {name: file ? file.name : '', type: file ? file.type : ''});
   const download = (name, content, type) => {
     const url = URL.createObjectURL(new Blob([content], {type}));
@@ -18,6 +18,8 @@
     state: () => request('state'),
     choose_video: () => { input.click(); return Promise.resolve(true); },
     remove_video: () => request('remove-video'),
+    update_models: () => request('models', {scenario: catalogScenario.value}),
+    select_model: model => request('model', {model}),
     analyze: (prompt, options) => request('analyze', {prompt, options, scenario: scenario.value}),
     copy_result: async () => { const result = await request('export'); if (!result) return false; await navigator.clipboard.writeText(result.text); return true; },
     save_result: async () => { const result = await request('export'); if (!result) return false; download('resultado-sintetico.md', result.text, 'text/markdown'); download('resultado-sintetico.json', JSON.stringify(result.metadata, null, 2) + '\n', 'application/json'); return true; },
@@ -33,6 +35,13 @@
       const option = document.createElement('option'); option.value = value; option.textContent = text; scenario.append(option);
     }
     label.append(scenario); document.querySelector('.fields').append(label);
+    const catalogLabel = document.createElement('label');
+    catalogLabel.textContent = 'Catálogo sintético';
+    catalogScenario = document.createElement('select'); catalogScenario.id = 'catalog-scenario';
+    for (const [value, text] of [['default', 'Helium y otros'], ['flash', 'Sin Helium'], ['text', 'Solo texto'], ['empty', 'Vacío'], ['error', 'Error']]) {
+      catalogScenario.append(new Option(text, value));
+    }
+    catalogLabel.append(catalogScenario); document.querySelector('.fields').append(catalogLabel);
     document.getElementById('demo').textContent = 'DEMOSTRACIÓN SINTÉTICA · Solo proyectos ficticios y nombres de archivo';
     const drop = document.getElementById('drop');
     drop.addEventListener('drop', async event => { event.preventDefault(); await select(event.dataTransfer.files.length === 1 ? event.dataTransfer.files[0] : null); });

@@ -5,6 +5,8 @@ let current = null;
 let revision = -1;
 let connected = false;
 let refreshing = false;
+let renderedModel = null;
+let modelPending = false;
 let outputState = "empty";
 const compact = window.matchMedia('(max-width: 1000px)');
 function collapse(value) {
@@ -97,21 +99,38 @@ function renderMarkdown(text) {
   byId('output').replaceChildren(fragment);
 }
 function options() {
-  const common = {model: byId('model').value, thinking: byId('thinking').value};
+  const caps = modelCapabilities();
+  const common = {model: byId('model').value};
+  if (!caps || !caps.thinking_levels.length) return common;
+  common.thinking = byId('thinking').value;
   if (!current.filename) return common;
   const mode = byId('mode').value;
   const raw = byId('fps').value.trim();
   return {...common, mode, resolution: byId('resolution').value,
     fps: mode === 'AGENTIC' || !raw ? null : Number(raw)};
 }
+function modelCapabilities() {
+  return current && current.catalog.models.find(c => c.model === byId('model').value);
+}
+function configureModel(caps) {
+  const id = caps ? caps.model : null;
+  if (renderedModel === id) return;
+  renderedModel = id;
+  fill('mode', caps ? Object.keys(caps.modes) : [], 'AGENTIC');
+  fill('thinking', caps ? caps.thinking_levels : [], 'HIGH');
+  fill('resolution', caps ? caps.resolutions : [], 'HIGH');
+  modeChanged();
+}
 function modeChanged() {
-  const disabled = byId('mode').value === 'AGENTIC';
+  const caps = modelCapabilities();
+  const disabled = !caps || !caps.modes[byId('mode').value] || !caps.modes[byId('mode').value].fps;
   byId('fps').disabled = disabled;
   if (disabled) byId('fps').value = '';
 }
 function actions() {
+  const caps = modelCapabilities();
   byId('analyze').disabled = !current || current.busy || !current.configured
-    || !byId('prompt').value.trim();
+    || modelPending || !caps || (current.filename && !caps.video) || !byId('prompt').value.trim();
 }
 function fill(id, values, selected) {
   byId(id).replaceChildren(...values.map(value => {
@@ -121,16 +140,19 @@ function fill(id, values, selected) {
   byId(id).value = selected;
 }
 function apply(state) {
-  if (!connected) {
-    const caps = state.capabilities;
-    fill('model', [caps.model], caps.model);
-    fill('mode', Object.keys(caps.modes), 'AGENTIC');
-    fill('thinking', caps.thinking_levels, 'HIGH');
-    fill('resolution', caps.resolutions, 'HIGH');
-    modeChanged();
-    connected = true;
-  }
   current = state;
+  if (!modelPending) {
+    const catalog = state.catalog;
+    const ids = catalog.models.map(c => c.model);
+    const model = byId('model');
+    if (JSON.stringify(Array.from(model.options, o => o.value)) !== JSON.stringify(ids)) {
+      fill('model', ids, catalog.selected || '');
+    } else {
+      model.value = catalog.selected || '';
+    }
+    configureModel(modelCapabilities());
+  }
+  connected = true;
   if (state.revision !== revision) {
     revision = state.revision;
     byId('demo').hidden = !state.demo;
@@ -140,7 +162,16 @@ function apply(state) {
     byId('video-help').textContent = state.filename ? 'Puedes cambiar o retirar el vídeo' : 'Vídeo opcional · Arrástralo aquí o selecciónalo';
     byId('remove-video').hidden = !state.filename;
     byId('remove-video').disabled = state.busy;
-    for (const id of ['mode-field', 'resolution-field', 'fps-field']) byId(id).hidden = !state.filename;
+    const caps = modelCapabilities();
+    const media = !!(state.filename && caps && Object.keys(caps.modes).length);
+    for (const id of ['mode-field', 'resolution-field', 'fps-field']) byId(id).hidden = !media;
+    byId('thinking-field').hidden = !(caps && caps.thinking_levels.length);
+    if (state.filename && caps && !caps.video) {
+      byId('video-help').textContent = 'Este modelo solo admite texto aquí. Retira el vídeo o elige otro modelo.';
+    }
+    byId('update-models').disabled = !state.configured || state.catalog.loading || state.busy;
+    byId('model-status').textContent = state.catalog.status || (state.catalog.loaded
+      ? 'Catálogo del proyecto cargado.' : 'Modelo predeterminado disponible sin consultar el catálogo.');
     byId('prompt').placeholder = state.filename ? 'Describe qué quieres analizar en el vídeo…' : 'Escribe una instrucción…';
     byId('status').textContent = state.status;
     byId('choose').disabled = state.busy;
@@ -152,7 +183,7 @@ function apply(state) {
       el.value = chosen || '';
     }
     for (const id of ['model', 'mode', 'thinking', 'resolution', 'prompt']) byId(id).disabled = state.busy;
-    byId('fps').disabled = state.busy || byId('mode').value === 'AGENTIC';
+    byId('fps').disabled = state.busy || !media || !(caps.modes[byId('mode').value] || {}).fps;
     byId('copy').disabled = !state.result;
     byId('save').disabled = !state.result;
     if (state.result) {
@@ -199,6 +230,21 @@ function analyze() {
   invoke(() => api().analyze(byId('prompt').value, options()));
 }
 byId('mode').addEventListener('change', modeChanged);
+byId('model').addEventListener('change', async () => {
+  const model = byId('model').value;
+  modelPending = true; actions();
+  try {
+    await api().select_model(model);
+    const state = await api().state();
+    modelPending = false;
+    revision = -1; apply(state);
+  } catch (_) {
+    modelPending = false;
+    byId('status').textContent = 'No se pudo seleccionar el modelo.';
+    await refresh();
+  }
+});
+byId('update-models').addEventListener('click', () => invoke(() => api().update_models()));
 byId('prompt').addEventListener('input', actions);
 byId('prompt').addEventListener('keydown', event => {
   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); analyze(); }

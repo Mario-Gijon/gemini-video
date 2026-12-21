@@ -44,15 +44,15 @@ class ProfileErrorTests(unittest.TestCase):
             replacement = keys[(index + 1) % len(keys)]
             self.assertTrue(self.bridge.profile_action("replace", ident, key=replacement))
             self.assertEqual(ProfileStore(self.base).load_profile(ident).sdk_value(), replacement.strip())
+            for invalid in ("", " \t\n", None, 42):
+                self.assertFalse(self.bridge.profile_action("replace", ident, key=invalid))
+            self.assertEqual(ProfileStore(self.base).load_profile(ident).sdk_value(), replacement.strip())
 
     def test_key_in_project_name_is_not_written_to_metadata(self):
         self.assertTrue(self.bridge.profile_action("add", name="Synthetic FAKE_SECRET", key="FAKE_SECRET"))
         state = self.bridge.state()
         self.assertNotIn("FAKE_SECRET", json.dumps(state))
         self.assertEqual(state["profiles"][0]["name"], "[REDACTED]")
-            for invalid in ("", " \t\n", None, 42):
-                self.assertFalse(self.bridge.profile_action("replace", ident, key=invalid))
-            self.assertEqual(ProfileStore(self.base).load_profile(ident).sdk_value(), replacement.strip())
 
     def test_unsafe_metadata_is_reported_without_reading_it(self):
         self.assertTrue(self.bridge.profile_action("add", name="Synthetic", key="FAKE_ONE"))

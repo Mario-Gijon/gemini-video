@@ -3,21 +3,40 @@ import argparse
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import re
+import signal
 import subprocess
 import sys
-import threading
+import tempfile
+
+# Chromium and the demo process must never inherit the user's configuration.
+if __name__ == "__main__" and "--isolated" not in sys.argv:
+    with tempfile.TemporaryDirectory(prefix="gv-browser-") as directory:
+        base = Path(directory)
+        for name in ("home", "config", "cache", "data", "runtime"):
+            (base / name).mkdir(mode=0o700)
+        environment = {"PATH": "/usr/bin:/bin", "HOME": str(base / "home"), "LANG": "C.UTF-8",
+                       "XDG_CONFIG_HOME": str(base / "config"), "XDG_CACHE_HOME": str(base / "cache"),
+                       "XDG_DATA_HOME": str(base / "data"), "XDG_RUNTIME_DIR": str(base / "runtime"),
+                       "PYTHONDONTWRITEBYTECODE": "1"}
+        raise SystemExit(subprocess.run([sys.executable, __file__, "--isolated", *sys.argv[1:]], env=environment).returncode)
 
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from gemini_video.browser_demo import make_server
 
 
 def main(capture=False):
-    server = make_server()
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    port = server.server_port
+    process = subprocess.Popen([sys.executable, "-m", "gemini_video", "--browser-demo"], cwd=ROOT,
+                               stdout=subprocess.PIPE, text=True)
+    line = process.stdout.readline()
+    match = re.search(r"http://127\.0\.0\.1:(\d+)/", line)
+    if not match:
+        process.terminate()
+        process.wait(timeout=5)
+        raise RuntimeError("No se pudo iniciar la demostración sintética.")
+    port = int(match[1])
     origin = f'http://127.0.0.1:{port}'
     def http(method, path, body=None, headers=None):
         c = HTTPConnection('127.0.0.1', port, timeout=3)
@@ -55,12 +74,15 @@ def main(capture=False):
             for width, height in [(480, 540), (760, 640), (1180, 800)]:
                 context = browser.new_context(viewport={'width': width, 'height': height}, permissions=['clipboard-read', 'clipboard-write'], accept_downloads=True)
                 page = context.new_page()
+                catalog_requests = []
                 def route_handler(route):
                     if not route.request.url.startswith(origin + '/'):
                         blocked.append(route.request.url); route.abort()
                     else:
                         if route.request.url.endswith('/api/analyze'):
                             requests.append(route.request.post_data_json)
+                        if route.request.url.endswith('/api/models'):
+                            catalog_requests.append(route.request.post_data_json)
                         route.continue_()
                 page.route('**/*', route_handler)
                 page.goto(origin, wait_until='load')
@@ -156,6 +178,36 @@ def main(capture=False):
                 page.locator('#analyze').click()
                 page.get_by_text('No se pudo completar el análisis.', exact=True).wait_for(timeout=10000)
                 assert page.locator('#copy').is_disabled()
+                assert not catalog_requests
+                page.locator('#scenario').select_option('success')
+                page.locator('#catalog-scenario').select_option('flash')
+                page.locator('#update-models').click()
+                page.wait_for_function("() => document.querySelector('#model').value === 'gemini-3.8-flash'")
+                assert page.locator('#model option[value=gemini-helium]').count() == 0
+                for selector in ('#mode-field', '#thinking-field', '#resolution-field', '#fps-field'):
+                    assert page.locator(selector).is_hidden()
+                page.locator('#analyze').click()
+                page.get_by_text('Resultado simulado', exact=False).wait_for(timeout=10000)
+                assert requests[-1]['options'] == {'model': 'gemini-3.8-flash'}
+                page.locator('#catalog-scenario').select_option('text')
+                page.locator('#update-models').click()
+                page.wait_for_function("() => document.querySelector('#model').value === 'synthetic-text'")
+                assert page.locator('#analyze').is_disabled()
+                page.locator('#remove-video').click()
+                page.wait_for_function("() => current && !current.filename")
+                assert page.locator('#analyze').is_enabled()
+                page.locator('#catalog-scenario').select_option('error')
+                page.locator('#update-models').click()
+                page.get_by_text('No se pudo consultar el catálogo del proyecto.').wait_for()
+                assert page.locator('#model').input_value() == 'synthetic-text'
+                page.locator('#catalog-scenario').select_option('empty')
+                page.locator('#update-models').click()
+                page.get_by_text('No hay modelos compatibles en el catálogo.').wait_for()
+                assert page.locator('#analyze').is_disabled()
+                page.locator('#catalog-scenario').select_option('default')
+                page.locator('#update-models').click()
+                page.wait_for_function("() => document.querySelector('#model').value === 'gemini-helium'")
+                assert all(set(body) == {'scenario'} for body in catalog_requests)
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 context.close()
             browser.close()
@@ -163,10 +215,18 @@ def main(capture=False):
         print('PASS: synthetic browser flows, security checks, 3 viewports, no external browser requests')
         print('Chromium:', subprocess.check_output(['/usr/bin/chromium', '--version'], text=True).strip())
     finally:
-        server.shutdown(); server.server_close()
+        if process.poll() is None:
+            process.send_signal(signal.SIGINT)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                process.wait(timeout=5)
+        process.stdout.close()
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--capture', action='store_true')
+    parser.add_argument('--isolated', action='store_true', help=argparse.SUPPRESS)
     main(parser.parse_args().capture)

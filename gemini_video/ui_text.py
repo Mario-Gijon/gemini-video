@@ -1,5 +1,4 @@
 """Shared interface messages and usage formatting."""
-from .metrics import TARIFF
 
 ERRORS = {
     "client_configuration": "No se pudo cargar la configuración de acceso.",
@@ -32,7 +31,7 @@ def format_metrics(result):
     def number(key):
         value = usage.get(key)
         return str(value) if value is not None else "Sin dato"
-    lines = ([f"Proyecto · {result.project_label}"] if result.project_label is not None else []) + [f"Total · {number('total_token_count')}",
+    lines = ([f"Proyecto · {result.project_label}"] if result.project_label is not None else []) + [f"Modelo · {result.options.model}", f"Total · {number('total_token_count')}",
              f"Entrada · {number('prompt_token_count')}",
              f"Caché · {number('cached_content_token_count')}",
              f"Herramientas · {number('tool_use_prompt_token_count')}",
@@ -50,6 +49,7 @@ def format_metrics(result):
     lines.append("Estimación " + status + (f" · {estimate['estimated_usd']} USD" if estimate["estimated_usd"] is not None else ""))
     lines.extend(REASONS.get(r, "Datos insuficientes para la estimación.") for r in estimate["reasons"])
     lines.append("Cargo real sin verificar.")
-    if result.input_type == "video":
-        lines.extend([f"Tarifa Standard · {TARIFF['snapshot_date']}", TARIFF["source"]])
+    if result.input_type == "video" and estimate["tariff"]:
+        tariff = estimate["tariff"]
+        lines.extend([f"Tarifa Standard · {tariff['snapshot_date']}", tariff["source"]])
     return "\n".join(lines)
