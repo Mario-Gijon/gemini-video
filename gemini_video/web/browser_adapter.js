@@ -7,6 +7,7 @@
     return response.json();
   };
   let input, scenario, catalogScenario;
+  let clipSelected = false, clipVerified = false, clipResult = null, clipBusy = false;
   const select = file => request('select', {name: file ? file.name : '', type: file ? file.type : ''});
   const download = (name, content, type) => {
     const url = URL.createObjectURL(new Blob([content], {type}));
@@ -16,9 +17,22 @@
   };
   window.pywebview = {api: {
     state: () => request('state'),
-    media_state: () => Promise.resolve({filename: null, busy: false, status: 'Demostración sintética: la reproducción local solo está disponible en escritorio.'}),
-    choose_media: () => Promise.resolve({error: 'Disponible solo en la aplicación de escritorio.'}),
-    verify_media: () => Promise.resolve(false),
+    media_state: kind => Promise.resolve({filename: kind === 'clip' && clipSelected ? 'video-sintetico.mp4' : null, duration: clipSelected && kind === 'clip' ? 180 : null, verified: clipVerified, busy: false, status: 'Vídeo sintético simulado; reproducción y recorte disponibles en escritorio.'}),
+    choose_media: kind => { if (clipBusy) return Promise.resolve({error:'Análisis en curso.'}); if (kind !== 'clip') return Promise.resolve({error:'Disponible solo en escritorio.'}); clipSelected = true; clipVerified = false; return window.pywebview.api.media_state(kind); },
+    verify_media: (kind, value) => { clipVerified = kind === 'clip' && clipSelected && value; return Promise.resolve(kind === 'clip' && clipSelected); },
+    analyze_clip: async (context, instruction, options) => {
+      if (!clipSelected || clipBusy) return false;
+      clipBusy = true; clipResult = null;
+      const chosen = scenario.value;
+      setTimeout(async () => {
+        if (chosen === 'error') clipResult = {error:'Error sintético de generación.'};
+        else if (chosen === 'partial') clipResult = {dto: {report: {version:1, sections:[{id:'synthetic-partial', kind:'clip', partial:true, source_text:'Respuesta sintética truncada: {', limitations:['Respuesta incompleta.']}]}, by_id:{}}, finish_reason:'MAX_TOKENS', model:options.model, project:'Proyecto sintético', filename:'video-sintetico.mp4'};
+        else clipResult = {dto:await request('report-fixture', {kind:'clip'}), finish_reason:'STOP', model:options.model, project:'Proyecto sintético', filename:'video-sintetico.mp4'};
+        clipBusy = false;
+      }, 400);
+      return true;
+    },
+    clip_result: () => Promise.resolve({busy:clipBusy, result:clipResult}),
     play_media: () => Promise.resolve(false),
     stop_media: () => Promise.resolve(false),
     trim_media: () => Promise.resolve({error: 'Disponible solo en la aplicación de escritorio.'}),

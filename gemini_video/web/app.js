@@ -343,6 +343,8 @@ function renderReport(section, root, state, kind) {
   if (narrative.length) narrative.forEach(n => overview.append(el('p', 'report-prose', n.text)));
   else if (section.source_text) overview.append(el('p', 'report-prose', section.source_text));
   else overview.append(el('p', 'report-prose muted', 'Sin narrativa disponible.'));
+  if (state.provenance) overview.append(el('p', 'chart-note', state.provenance));
+  if (narrative.length && section.source_text) { const raw = el('details'); raw.append(el('summary', '', 'Respuesta original'), el('pre', 'report-prose', section.source_text)); overview.append(raw); }
   if (section.context) overview.append(el('p', 'limitations', 'Contexto: ' + section.context));
   if (section.coverage) { const coverage = el('div', 'coverage'); coverage.append(el('b', '', 'Cobertura'), el('span', '', section.coverage)); overview.append(coverage); }
   if (section.limitations && section.limitations.length) overview.append(el('p', 'limitations', 'Limitaciones: ' + section.limitations.join(' · ')));
@@ -350,7 +352,23 @@ function renderReport(section, root, state, kind) {
   const rows = el('div', 'report-grid');
   const timeline = reportCard('Línea de tiempo', (section.events || []).length + ' EVENTOS OBSERVADOS');
   const list = el('div', 'timeline');
+  if (kind === 'clip' && (section.events || []).length) {
+    const filters = el('div', 'clip-filters');
+    for (const [key, label, values] of [
+      ['team', 'Equipo', [...teams.values()].map(t => [t.id, t.name])],
+      ['player', 'Jugador', [...players.values()].map(p => [p.id, (p.name || 'Jugador') + (p.jersey !== undefined ? ' #' + p.jersey : '')])],
+      ['type', 'Tipo', [...new Set(section.events.map(e => e.type))].map(x => [x, x])]]) {
+      const wrapper = el('label', '', label); const select = el('select');
+      select.append(new Option('Todos', ''), ...values.map(([id, name]) => new Option(name, id)));
+      select.value = (state.filters || {})[key] || '';
+      select.addEventListener('change', () => { state.filters = {...state.filters, [key]: select.value}; drawReportBody(state, root); });
+      wrapper.append(select); filters.append(wrapper);
+    }
+    timeline.append(filters);
+  }
+  const filters = state.filters || {};
   for (const event of [...(section.events || [])].sort((a,b) => a.time_s-b.time_s)) {
+    if (kind === 'clip' && ((filters.team && event.team_id !== filters.team) || (filters.type && event.type !== filters.type) || (filters.player && !(event.participants || []).some(p => p.player_id === filters.player)))) continue;
     const row = el('div', 'event'); row.id = 'event-' + event.id;
     const time = el('a', 'time', stamp(event.time_s)); time.href = '#event-' + event.id; time.title = 'Tiempo del archivo · sin reproducción';
     if (state.verified && event.time_s < state.duration) {
@@ -363,6 +381,11 @@ function renderReport(section, root, state, kind) {
         if (ok) document.querySelector('.media-panel')?.dispatchEvent(new Event('media-refresh'));
       });
       row.append(jump);
+      if (event.end_s !== undefined && event.end_s <= state.duration && event.end_s > event.time_s) {
+        const select = el('button', 'secondary', 'Seleccionar recorte');
+        select.addEventListener('click', () => document.querySelector('.media-panel')?.dispatchEvent(new CustomEvent('select-range', {detail:{start:event.time_s, end:event.end_s}})));
+        row.append(select);
+      }
     }
     const body = el('div', 'event-body');
     body.append(el('strong', '', event.type));
@@ -468,7 +491,7 @@ function showSection(name) {
         await api().stop_media(config.kind);
         await api().verify_media(config.kind, false);
         state.verified = false;
-        state.dto = result;
+        state.dto = result; state.provenance = ''; state.rawError = ''; state.filters = {};
         const checkbox = document.querySelector('.media-verify input');
         if (activeSection === name && checkbox) { checkbox.checked = false; checkbox.disabled = !state.duration; }
         state.message = importFile ? 'Informe importado.' : 'Ejemplo sintético cargado.';
@@ -488,13 +511,15 @@ function showSection(name) {
   example.addEventListener('click', () => loadReport(false));
   open.addEventListener('click', () => loadReport(true));
   buttons.append(example, open); toolbar.append(summary, buttons); root.append(toolbar, message);
-  const context = el('details', 'context-box'); const title = el('summary', '', 'Preparar contexto'); context.append(title, el('p', '', 'Guarda notas de trabajo en esta vista. La generación especializada llegará en una fase posterior.'));
+  const context = el('details', 'context-box'); const title = el('summary', '', 'Preparar contexto'); context.append(title, el('p', '', name === 'clips' ? 'Contexto y foco acompañan al vídeo en una única solicitud explícita.' : 'Guarda notas de trabajo en esta vista. La generación especializada llegará en una fase posterior.'));
+  if (name === 'clips') context.open = true;
   const contextGrid = el('div', 'context-grid');
   for (const [field, label, placeholder] of [['context', config.context, config.placeholder], ['prompt', 'Instrucción de trabajo', '¿Qué te gustaría investigar?']]) {
     const wrapper = el('label', '', label); const input = el('textarea'); input.rows = 2; input.placeholder = placeholder; input.value = state[field]; input.addEventListener('input', () => { state[field] = input.value; }); wrapper.append(input); contextGrid.append(wrapper);
   }
   context.append(contextGrid); root.append(context);
   root.append(mediaPanel(config.kind, state));
+  if (name === 'clips') root.append(clipGeneration(state));
   const body = el('div', 'report-body'); root.append(body);
   drawReportBody(state, body);
 }
@@ -532,13 +557,14 @@ function mediaPanel(kind, state) {
     if (!data) return;
     const priorVerified = state.verified, priorDuration = state.duration;
     busy = !!data.busy; filename = data.filename; playing = !!data.playing;
-    state.verified = !!data.verified; state.duration = data.duration; verify.checked = state.verified;
+    state.verified = !!data.verified; state.duration = data.duration; state.filename = data.filename; verify.checked = state.verified;
+    if (panel.isConnected) panel.dispatchEvent(new Event('clip-media-changed', {bubbles:true}));
     verify.disabled = !filename || !state.dto; play.disabled = !filename; stop.disabled = !playing;
     playerStatus.textContent = data.player_status || '';
     if (filename) playTime.max = data.duration;
     name.textContent = filename ? filename + ' · ' + Number(data.duration).toFixed(3) + ' s' : 'Ningún vídeo seleccionado.';
     status.textContent = data.status || '';
-    choose.disabled = busy; trim.disabled = busy || !filename; cancel.disabled = !busy;
+    choose.disabled = busy || state.pending; trim.disabled = busy || state.pending || !filename; cancel.disabled = !busy;
     progress.hidden = !busy; if (data.progress !== null && data.progress !== undefined) progress.value = data.progress; else progress.removeAttribute('value');
     if (filename) { start.max = end.max = data.duration; }
     if (panel.isConnected && (priorVerified !== state.verified || priorDuration !== state.duration)) {
@@ -550,7 +576,7 @@ function mediaPanel(kind, state) {
     choose.disabled = true;
     try { const result = await api().choose_media(kind); if (result.error) status.textContent = result.error; else if (result.cancelled) status.textContent = 'Selección cancelada.'; else { update(result); } }
     catch (_) { status.textContent = 'No se pudo seleccionar el vídeo.'; }
-    finally { choose.disabled = busy; }
+    finally { choose.disabled = busy || state.pending; }
   });
   play.addEventListener('click', async () => {
     if (!playTime.value || !playTime.validity.valid || Number(playTime.value) >= state.duration) { playerStatus.textContent = 'Introduce un tiempo válido del archivo.'; return; }
@@ -573,9 +599,98 @@ function mediaPanel(kind, state) {
     finally { trim.disabled = busy || !filename; }
   });
   cancel.addEventListener('click', async () => { await api().cancel_trim(kind); await refresh(); });
+  panel.addEventListener('select-range', event => { if (state.verified) { start.value = event.detail.start; end.value = event.detail.end; status.textContent = 'Intervalo seleccionado; revisa los tiempos y guarda el recorte.'; panel.scrollIntoView({block:'center'}); } });
   panel.addEventListener('media-refresh', refresh);
   refresh();
   const timer = setInterval(() => { if (!panel.isConnected) clearInterval(timer); else if (busy || playing) refresh(); }, 1000);
+  return panel;
+}
+function clipGeneration(state) {
+  const panel = reportCard('Analizar clip', 'UNA SOLICITUD EXPLÍCITA');
+  panel.classList.add('clip-generation');
+  panel.append(el('p', 'chart-note', 'El análisis describe únicamente lo visible. Identidades, reloj y zonas pueden ser desconocidos. No se genera al cambiar de vista.'));
+  const fields = el('div', 'clip-filters');
+  const projectLabel = el('label', '', 'Proyecto'); const project = el('select'); projectLabel.append(project);
+  const modelLabel = el('label', '', 'Modelo'); const model = el('select'); modelLabel.append(model);
+  fields.append(projectLabel, modelLabel);
+  const labels = {};
+  for (const [id, label] of [['mode','Procesamiento'], ['thinking','Razonamiento'], ['resolution','Resolución'], ['fps','FPS opcional']]) {
+    const wrapper = el('label', '', label); const input = id === 'fps' ? el('input') : el('select');
+    if (id === 'fps') { input.type = 'number'; input.min = '0.001'; input.max = '24'; input.step = 'any'; }
+    wrapper.append(input); fields.append(wrapper); labels[id] = {wrapper, input};
+  }
+  const button = el('button', 'primary', 'Generar análisis');
+  if (document.getElementById('scenario')) {
+    const mockLabel = el('label', '', 'Respuesta sintética'); const mock = el('select');
+    for (const [value, text] of [['success','STOP'], ['partial','MAX_TOKENS'], ['error','Error']]) mock.append(new Option(text, value));
+    mock.value = document.getElementById('scenario').value;
+    mock.addEventListener('change', () => { document.getElementById('scenario').value = mock.value; });
+    mockLabel.append(mock); fields.append(mockLabel);
+  }
+  panel.append(fields, button);
+  if (state.rawError) { const raw = el('details'); raw.append(el('summary', '', 'Respuesta original no validada'), el('pre', 'report-prose', state.rawError)); panel.append(raw); }
+  function choices(select, entries, value) {
+    const existing = Array.from(select.options, o => [o.value, o.textContent]);
+    if (JSON.stringify(existing) !== JSON.stringify(entries)) select.replaceChildren(...entries.map(([v, t]) => new Option(t, v)));
+    if (select.value !== (value || '')) select.value = value || '';
+  }
+  let selectionPending = false;
+  function sync() {
+    if (!current) return;
+    if (!selectionPending) choices(project, [['', 'Selecciona un proyecto'], ...current.profiles.map(p => [p.id, p.name])], current.selected);
+    if (!selectionPending) choices(model, current.catalog.models.map(c => [c.model, c.model]), current.catalog.selected);
+    const caps = current.catalog.models.find(c => c.model === model.value);
+    for (const [id, choices] of [['mode', caps ? Object.keys(caps.modes) : []], ['thinking', caps ? caps.thinking_levels : []], ['resolution', caps ? caps.resolutions : []]]) {
+      const item = labels[id]; item.wrapper.hidden = !choices.length;
+      const previous = state.clipOptions?.[id];
+      const selected = choices.includes(previous) ? previous : (choices.includes(id === 'mode' ? 'AGENTIC' : 'HIGH') ? (id === 'mode' ? 'AGENTIC' : 'HIGH') : choices[0] || '');
+      const existing = Array.from(item.input.options, o => o.value);
+      if (JSON.stringify(existing) !== JSON.stringify(choices)) item.input.replaceChildren(...choices.map(x => new Option(x,x)));
+      if (item.input.value !== selected) item.input.value = selected;
+      item.input.disabled = !!current.busy || !!state.pending;
+    }
+    labels.fps.wrapper.hidden = !(caps && caps.modes[labels.mode.input.value]?.fps);
+    const fps = state.clipOptions?.fps || '';
+    if (labels.fps.input.value !== fps && document.activeElement !== labels.fps.input) labels.fps.input.value = fps;
+    labels.fps.input.disabled = !!current.busy || !!state.pending;
+    button.disabled = selectionPending || !!state.pending || !!current.busy || !state.filename || !current.configured || !caps?.video;
+    project.disabled = model.disabled = !!current.busy || !!state.pending;
+  }
+  project.addEventListener('change', async () => { selectionPending = true; try { await api().profile_action('select', project.value); await refresh(); } finally { selectionPending = false; sync(); } });
+  model.addEventListener('change', async () => { selectionPending = true; try { await api().select_model(model.value); await refresh(); } finally { selectionPending = false; sync(); } });
+  for (const [id, item] of Object.entries(labels)) item.input.addEventListener(id === 'fps' ? 'input' : 'change', () => {
+    state.clipOptions = {...state.clipOptions, [id]: item.input.value}; if (id === 'mode') sync();
+  });
+  button.addEventListener('click', async () => {
+    if (button.disabled) return;
+    const caps = current.catalog.models.find(c => c.model === model.value);
+    const data = {model:model.value};
+    if (caps.thinking_levels.length) Object.assign(data, {mode:labels.mode.input.value, thinking:labels.thinking.input.value, resolution:labels.resolution.input.value, fps:labels.fps.wrapper.hidden || !labels.fps.input.value ? null : Number(labels.fps.input.value)});
+    state.pending = true; state.message = 'Iniciando análisis…'; state.rawError = ''; sync();
+    const status = document.querySelector('#report-view > .report-status'); if (status) status.textContent = state.message;
+    try {
+      if (!await api().analyze_clip(state.context, state.prompt, data)) throw Error();
+      let result;
+      do { await new Promise(resolve => setTimeout(resolve, 300)); result = await api().clip_result(); } while (result.busy);
+      if (!result.result) throw Error();
+      if (result.result.dto) {
+        state.dto = result.result.dto; state.filters = {}; state.verified = false; state.rawError = '';
+        await api().verify_media('clip', false);
+        state.provenance = ['Generación', result.result.project, result.result.model, result.result.filename, result.result.finish_reason, result.result.metrics, result.result.cleanup_failed ? 'No se pudo eliminar el archivo remoto' : ''].filter(Boolean).join(' · ');
+        state.message = 'Análisis recibido. Confirma la correspondencia del vídeo para reproducir eventos.';
+      } else {
+        state.message = result.result.error || 'No se pudo analizar el clip.';
+        state.rawError = result.result.raw || '';
+      }
+    } catch (_) { state.message = 'No se pudo iniciar o completar el análisis.'; }
+    finally {
+      state.pending = false;
+      if (activeSection === 'clips') showSection('clips');
+    }
+  });
+  panel.closest('#report-view')?.addEventListener('clip-media-changed', sync, {once:true});
+  setTimeout(sync, 0);
+  const timer = setInterval(() => { if (!panel.isConnected) clearInterval(timer); else sync(); }, 1000);
   return panel;
 }
 function drawReportBody(state, root) {

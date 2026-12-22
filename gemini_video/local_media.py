@@ -16,6 +16,25 @@ def valid_range(start, end, duration):
             and 0 <= start < end <= duration <= MAX_DURATION)
 
 
+class UploadSource(os.PathLike):
+    """An owned duplicate of a selected source; never constructed from renderer paths."""
+    def __init__(self, fd, name):
+        self.fd = fd
+        self.mime_type = {'.mp4': 'video/mp4', '.mov': 'video/quicktime',
+                          '.m4v': 'video/x-m4v'}[Path(name).suffix.lower()]
+
+    def __fspath__(self):
+        return '/proc/self/fd/%d' % self.fd
+
+    def __str__(self):
+        return os.fspath(self)
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
 class LocalMedia:
     def __init__(self):
         self.lock = threading.RLock()
@@ -59,6 +78,12 @@ class LocalMedia:
         finally:
             if fd is not None:
                 os.close(fd)
+
+    def duplicate_for_upload(self):
+        with self.lock:
+            if self.fd is None or self.busy:
+                raise ValueError('No available selected source')
+            return UploadSource(os.dup(self.fd), self.name)
 
     def state(self):
         with self.lock:

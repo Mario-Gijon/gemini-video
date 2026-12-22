@@ -7,6 +7,7 @@ from pathlib import Path
 from .credentials import Credential
 from .metrics import field, enum_name, extract_usage, estimate_cost, estimate_text_cost, Estimate
 from .options import Options, effective_options, generation_arguments, text_generation_arguments
+from .local_media import UploadSource
 
 
 class WorkerError(Exception):
@@ -100,7 +101,10 @@ class VideoWorker:
         try:
             if path is not None:
                 report("uploading")
-                uploaded = self.client.files.upload(file=str(path), config=self._http())
+                upload_config = self._http()
+                if isinstance(path, UploadSource):
+                    upload_config["mime_type"] = path.mime_type
+                uploaded = self.client.files.upload(file=str(path), config=upload_config)
                 name = field(uploaded, "name")
                 if not isinstance(name, str) or not re.fullmatch(r"files/[A-Za-z0-9_-]+", name):
                     name = None

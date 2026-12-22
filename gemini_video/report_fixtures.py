@@ -20,6 +20,21 @@ def fixture(kind):
             {'id': 'e3', 'time_s': 39, 'type': 'Llegada', 'description': 'La jugada termina cerca del área; el desenlace no se ve.', 'team_id': 't1'}],
         'findings': [{'id': 'f1', 'text': 'La transición combina recuperación y pase vertical.', 'evidence_ids': ['e1', 'e2']}],
         'limitations': ['No se observa el desenlace de la última acción.']}
+    if kind == 'clip':
+        section['duration_s'] = 180
+        section['players'] = [{'id': 'p%d' % i, 'name': 'Jugador sintético %d' % i,
+                               'jersey': i if i <= 9 else i - 9,
+                               'team_id': 't1' if i <= 9 else 't2'} for i in range(1, 19)]
+        types = ('Pase', 'Recuperación', 'Conducción', 'Disparo', 'Intercepción')
+        section['events'] = [dict(id='e%d' % i, time_s=round(i * 2.4, 1), type=types[i % len(types)],
+                                  team_id='t1' if i % 2 else 't2',
+                                  participants=[{'unknown': True}] if i % 7 == 0 else
+                                  [{'player_id': 'p%d' % ((i % 9 + 1) if i % 2 else (i % 9 + 10))}],
+                                  description='Acción sintética observada en el fragmento.') for i in range(1, 72)]
+        section['narrative'] = [{'team_id': 't1', 'text': 'El equipo Violeta combina pases y recuperaciones en la muestra sintética.'},
+                                {'team_id': 't2', 'text': 'El equipo Marfil también alterna acciones con y sin balón.'}]
+        section['findings'] = [{'id': 'f1', 'text': 'Se observan acciones de ambos equipos.', 'evidence_ids': ['e1', 'e2']}]
+        section['limitations'] = ['Ejemplo inventado; no representa un partido real.', 'Algunos participantes y el reloj de juego son desconocidos.']
     if kind == 'jugador':
         section['attributes'] = [{'id': 'a1', 'name': 'Lectura del juego', 'assessment': 'Observación puntual', 'justification': 'Anticipa la línea de pase en la recuperación.', 'evidence_ids': ['e1']}]
     return semantic_dto({'version': 1, 'sections': [section]})

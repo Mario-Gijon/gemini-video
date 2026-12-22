@@ -76,10 +76,10 @@ class Session:
             return False
         return True
 
-    def start_report(self, path, kind, context, options, *, dispatch=None, project_label=None):
+    def start_report(self, path, kind, context, options, *, dispatch=None, project_label=None, instruction=''):
         """One explicit report request using the same single-flight worker and options."""
         from .report import report_prompt
-        prompt = report_prompt(kind, context)
+        prompt = report_prompt(kind, context, instruction)
         return self.start(path, prompt, options, dispatch=dispatch, project_label=project_label)
 
     def _finish(self, result, error):

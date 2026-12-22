@@ -15,7 +15,7 @@ from .options import MODEL, FLASH, Options, capabilities, effective_options
 from .catalog import CatalogError, Entry, catalog_message, list_models, filter_models
 from .session import Session, demo_run, live_run
 from .ui_text import ERRORS, format_metrics
-from .report import import_text, semantic_dto, ReportError, MAX_TEXT
+from .report import import_text, ingest_generated_result, semantic_dto, ReportError, MAX_TEXT
 from .report_fixtures import fixture
 from .local_media import LocalMedia
 
@@ -78,6 +78,8 @@ class Bridge:
         self._media_section = None
         self._media_verified = False
         self._result = None
+        self._report_request = None
+        self._clip_result = None
         self._dialog = False
         self._configured = False
         self._status = "Listo"
@@ -259,6 +261,20 @@ class Bridge:
 
     def _done(self, result, error):
         self._phase = "idle"
+        request = self._report_request
+        if request is not None:
+            self._report_request = None
+            if error:
+                self._clip_result = {'error': ERRORS.get(error[0], 'No se pudo completar el análisis.'), 'cleanup_failed': error[1]}
+            else:
+                try:
+                    dto = semantic_dto(ingest_generated_result(result, 'clip', duration_s=request['duration'], context=request['context'] or None))
+                    self._clip_result = {'dto': dto, 'finish_reason': result.finish_reason, 'metrics': format_metrics(result), 'model': result.options.model, 'project': result.project_label, 'filename': request['filename'], 'cleanup_failed': result.cleanup_failed}
+                except (ReportError, ValueError, TypeError):
+                    self._clip_result = {'error': 'La respuesta no cumple el contrato del informe.', 'raw': result.text, 'finish_reason': result.finish_reason}
+            self._status = 'Análisis de clip finalizado.' if not error else 'Error en el análisis de clip.'
+            self._changed()
+            return
         if error:
             code, cleanup = error
             self._status = ERRORS.get(code, "No se pudo completar el análisis.")
@@ -546,6 +562,57 @@ class Bridge:
                 self._changed()
                 return False
             self._result = None
+            self._changed()
+            return True
+
+    def clip_result(self):
+        with self._lock:
+            return {'busy': self._report_request is not None, 'result': self._clip_result, 'status': self._status}
+
+    def analyze_clip(self, context, instruction, data):
+        """One explicit generation using the selected local media and shared worker."""
+        with self._lock:
+            media = self._media.state()
+            if (self._dialog or self._session.busy or media['busy'] or self._media_section != 'clip'
+                    or not media['filename'] or not self._configured
+                    or not isinstance(context, str) or not isinstance(instruction, str)
+                    or len(context) > 20000 or len(instruction) > 20000
+                    or any((ord(c) < 32 and c not in '\n\r\t') or 0xD800 <= ord(c) <= 0xDFFF for c in context + instruction)):
+                return False
+            context = context if context.strip() else ''
+            instruction = instruction if instruction.strip() else ''
+            try:
+                options = parse_options(data, 'video', self._entry().available())
+                if options.model != self._entry().selected:
+                    return False
+                profile = next(p for p in self._profiles if p['id'] == self._selected)
+                credential = self._credential(profile['id'])
+                if not self._check_identity(profile['id'], credential):
+                    return False
+                source = self._media.duplicate_for_upload()
+            except (ValueError, TypeError, KeyError, StopIteration, CredentialError, OSError):
+                return False
+            dispatch = self._dispatch or (demo_run if self._demo else
+                lambda path, prompt, options, progress: live_run(path, prompt, options, progress, credential=credential))
+            def run(path, prompt, opts, progress):
+                try:
+                    return dispatch(path, prompt, opts, progress)
+                finally:
+                    source.close()
+            label = credential.redact(profile['name']) if credential else profile['name']
+            self._report_request = {'duration': media['duration'], 'context': context, 'filename': media['filename']}
+            self._clip_result = None
+            self._phase, self._status = 'starting', 'Iniciando análisis de clip…'
+            try:
+                started = self._session.start_report(source, 'clip', context, options,
+                                                     instruction=instruction, dispatch=run, project_label=label)
+            except (ReportError, ValueError, TypeError):
+                started = False
+            if not started:
+                source.close()
+                self._report_request = None
+                self._phase = 'idle'
+                return False
             self._changed()
             return True
 
