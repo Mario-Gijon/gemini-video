@@ -16,6 +16,13 @@
   };
   window.pywebview = {api: {
     state: () => request('state'),
+    media_state: () => Promise.resolve({filename: null, busy: false, status: 'Demostración sintética: la reproducción local solo está disponible en escritorio.'}),
+    choose_media: () => Promise.resolve({error: 'Disponible solo en la aplicación de escritorio.'}),
+    verify_media: () => Promise.resolve(false),
+    play_media: () => Promise.resolve(false),
+    stop_media: () => Promise.resolve(false),
+    trim_media: () => Promise.resolve({error: 'Disponible solo en la aplicación de escritorio.'}),
+    cancel_trim: () => Promise.resolve(false),
     report_fixture: kind => request('report-fixture', {kind}),
     choose_report: () => Promise.resolve({error: 'La importación solo está disponible en la aplicación de escritorio.'}),
     choose_video: () => { input.click(); return Promise.resolve(true); },

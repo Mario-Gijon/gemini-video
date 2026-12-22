@@ -169,3 +169,14 @@ body { background: radial-gradient(ellipse at 90% 0%, #21182f 0, transparent 38%
 
 .time, .evidence-links a { text-decoration:none; color:#d5c5fc; }
 .evidence-links a { text-decoration:underline; text-underline-offset:3px; }
+
+.media-panel { margin: 20px 0; }
+.media-name { overflow-wrap: anywhere; }
+.media-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 16px 0; }
+.media-controls label { display: grid; gap: 6px; min-width: 120px; flex: 1 1 130px; }
+.media-controls input { width: 100%; min-width: 0; }
+.media-panel progress { max-width: 100%; width: 100%; }
+
+.media-verify { display: flex; align-items: flex-start; gap: 8px; margin: 14px 0; }
+.media-verify input { flex: 0 0 auto; }
+.event-play { margin: 0 8px; }

@@ -17,6 +17,7 @@ from .session import Session, demo_run, live_run
 from .ui_text import ERRORS, format_metrics
 from .report import import_text, semantic_dto, ReportError, MAX_TEXT
 from .report_fixtures import fixture
+from .local_media import LocalMedia
 
 VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpeg", ".mpg", ".wmv", ".flv", ".3gp"}
 
@@ -73,6 +74,9 @@ class Bridge:
         self._dispatch = dispatch
         self._window = None
         self._path = None
+        self._media = LocalMedia()
+        self._media_section = None
+        self._media_verified = False
         self._result = None
         self._dialog = False
         self._configured = False
@@ -337,6 +341,80 @@ class Bridge:
             return False
         finally:
             self._end_dialog()
+
+    def media_state(self, kind):
+        if kind not in ('clip', 'partidos', 'jugador'):
+            return None
+        state = self._media.state()
+        if kind != self._media_section:
+            return {'filename': None, 'duration': None, 'busy': state['busy'],
+                    'status': 'Selecciona un vídeo para esta sección.', 'progress': None}
+        state['verified'] = self._media_verified
+        return state
+
+    def choose_media(self, kind):
+        if kind not in ('clip', 'partidos', 'jugador') or self._media.state()['busy'] or not self._begin_dialog():
+            return {'error': 'No se puede seleccionar un vídeo ahora.'}
+        try:
+            self._media.stop_player()
+            import webview
+            selected = self._window.create_file_dialog(webview.FileDialog.OPEN,
+                file_types=('Vídeo MP4 o MOV (*.mp4;*.mov;*.m4v)',))
+            if not selected:
+                return {'cancelled': True}
+            if len(selected) != 1:
+                raise ValueError('Invalid selection')
+            self._media.select(selected[0])
+            self._media_section = kind
+            self._media_verified = False
+            return self.media_state(kind)
+        except Exception:
+            return {'error': 'No se pudo leer el vídeo seleccionado o su duración.'}
+        finally:
+            self._end_dialog()
+
+    def verify_media(self, kind, verified):
+        with self._lock:
+            if kind != self._media_section or type(verified) is not bool:
+                return False
+            self._media_verified = verified
+            return True
+
+    def play_media(self, kind, seconds, event=False):
+        with self._lock:
+            if (self._dialog or kind != self._media_section or type(event) is not bool
+                    or event and not self._media_verified):
+                return False
+            return self._media.play(seconds)
+
+    def stop_media(self, kind):
+        if kind != self._media_section:
+            return False
+        self._media.stop_player()
+        return True
+
+    def trim_media(self, kind, start, end):
+        if kind != self._media_section or not self._begin_dialog():
+            return {'error': 'Selecciona primero el vídeo de esta sección.'}
+        try:
+            from .local_media import valid_range
+            media = self._media.state()
+            if not valid_range(start, end, media['duration']):
+                return {'error': 'Revisa el inicio y el fin en segundos del archivo.'}
+            import webview
+            selected = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename='recorte.mp4')
+            if not selected:
+                return {'cancelled': True}
+            if len(selected) != 1 or not self._media.start(selected[0], start, end):
+                return {'error': 'Elige un destino MP4 válido.'}
+            return {'started': True}
+        except Exception:
+            return {'error': 'No se pudo iniciar el recorte.'}
+        finally:
+            self._end_dialog()
+
+    def cancel_trim(self, kind):
+        return kind == self._media_section and self._media.cancel()
 
     def report_fixture(self, kind):
         try:

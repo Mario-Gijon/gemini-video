@@ -35,7 +35,10 @@ def create_window(*, demo=False, bridge=None):
 
     def closing():
         with bridge._lock:
-            return not bridge._session.busy and not bridge._dialog
+            if bridge._session.busy or bridge._dialog or bridge._media.state()["busy"]:
+                return False
+            bridge._media.close()
+            return True
 
     window.events.loaded += loaded
     window.events.closing += closing

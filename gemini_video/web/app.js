@@ -332,7 +332,7 @@ function reportCard(title, subtitle) {
   if (subtitle) header.append(el('span', 'card-caption', subtitle));
   card.append(header); return card;
 }
-function renderReport(section, root) {
+function renderReport(section, root, state, kind) {
   const teams = new Map((section.teams || []).map(x => [x.id, x]));
   const players = new Map((section.players || []).map(x => [x.id, x]));
   const events = new Map((section.events || []).map(x => [x.id, x]));
@@ -353,6 +353,17 @@ function renderReport(section, root) {
   for (const event of [...(section.events || [])].sort((a,b) => a.time_s-b.time_s)) {
     const row = el('div', 'event'); row.id = 'event-' + event.id;
     const time = el('a', 'time', stamp(event.time_s)); time.href = '#event-' + event.id; time.title = 'Tiempo del archivo · sin reproducción';
+    if (state.verified && event.time_s < state.duration) {
+      const jump = el('button', 'secondary event-play', '▶ Reproducir evento');
+      jump.title = 'Abrir reproductor externo en el tiempo del archivo';
+      jump.addEventListener('click', async () => {
+        const ok = await api().play_media(kind, event.time_s, true);
+        const status = document.querySelector('.player-status');
+        if (status) status.textContent = ok ? 'Reproductor externo abierto.' : 'No se pudo reproducir este evento; verifica la selección y el tiempo.';
+        if (ok) document.querySelector('.media-panel')?.dispatchEvent(new Event('media-refresh'));
+      });
+      row.append(jump);
+    }
     const body = el('div', 'event-body');
     body.append(el('strong', '', event.type));
     if (event.description) body.append(el('p', '', event.description));
@@ -374,7 +385,7 @@ function renderReport(section, root) {
     row.append(time, body); list.append(row);
   }
   if (!list.childElementCount) list.append(el('p', 'muted', 'No hay eventos registrados.'));
-  timeline.append(list, el('p', 'evidence-note', 'Tiempos del archivo como evidencia · sin reproducción en esta versión'));
+  timeline.append(list, el('p', 'evidence-note', 'Tiempos del archivo · el reloj de juego se muestra por separado. Verifica el vídeo para reproducir eventos.'));
   rows.append(timeline);
   const side = el('div', 'report-side');
   const roster = reportCard('En la muestra', 'IDENTIDADES OBSERVADAS');
@@ -417,6 +428,7 @@ function renderReport(section, root) {
   rows.append(side); panel.append(rows); root.append(panel);
 }
 function showSection(name) {
+  if (activeSection !== name && activeSection !== 'playground') api().stop_media(reportKinds[activeSection].kind);
   activeSection = name;
   document.querySelectorAll('.nav').forEach(button => {
     const active = button.dataset.section === name;
@@ -428,7 +440,7 @@ function showSection(name) {
   byId('crumb').textContent = name === 'playground' ? 'Playground' : reportKinds[name].title;
   if (name === 'playground') return;
   const config = reportKinds[name];
-  const state = reportState[name] || (reportState[name] = {context:'', prompt:'', dto:null, message:'', pending:false});
+  const state = reportState[name] || (reportState[name] = {context:'', prompt:'', dto:null, message:'', pending:false, verified:false, duration:null});
   const root = byId('report-view'); root.replaceChildren();
   const hero = el('div', 'report-hero');
   const intro = el('div', 'report-intro'); intro.append(el('div', 'eyebrow', config.eyebrow), el('h1', '', config.title), el('p', '', config.description));
@@ -453,7 +465,12 @@ function showSection(name) {
       if (result.error) state.message = result.error;
       else if (result.cancelled) state.message = 'Importación cancelada.';
       else {
+        await api().stop_media(config.kind);
+        await api().verify_media(config.kind, false);
+        state.verified = false;
         state.dto = result;
+        const checkbox = document.querySelector('.media-verify input');
+        if (activeSection === name && checkbox) { checkbox.checked = false; checkbox.disabled = !state.duration; }
         state.message = importFile ? 'Informe importado.' : 'Ejemplo sintético cargado.';
       }
     } catch (_) {
@@ -477,12 +494,93 @@ function showSection(name) {
     const wrapper = el('label', '', label); const input = el('textarea'); input.rows = 2; input.placeholder = placeholder; input.value = state[field]; input.addEventListener('input', () => { state[field] = input.value; }); wrapper.append(input); contextGrid.append(wrapper);
   }
   context.append(contextGrid); root.append(context);
+  root.append(mediaPanel(config.kind, state));
   const body = el('div', 'report-body'); root.append(body);
   drawReportBody(state, body);
 }
+function mediaPanel(kind, state) {
+  const panel = reportCard('Vídeo local', 'RECORTE EN SEGUNDOS DEL ARCHIVO');
+  panel.classList.add('media-panel');
+  panel.append(el('p', 'chart-note', 'Reproducción local en una ventana FFplay independiente. El inicio puede saltar al fotograma clave anterior al tiempo solicitado. Pausa con la barra espaciadora y desplázate con las flechas en esa ventana. El informe no verifica la identidad del vídeo.'));
+  const choose = el('button', 'secondary', 'Seleccionar vídeo');
+  const name = el('p', 'media-name', 'Ningún vídeo seleccionado.');
+  const playerControls = el('div', 'media-controls');
+  const playLabel = el('label', '', 'Reproducir desde (s)');
+  const playTime = el('input'); playTime.type = 'number'; playTime.min = '0'; playTime.step = '0.001'; playTime.value = '0'; playLabel.append(playTime);
+  const play = el('button', 'secondary', 'Abrir reproductor');
+  const stop = el('button', 'secondary', 'Cerrar reproductor');
+  playerControls.append(playLabel, play, stop);
+  const verifyLabel = el('label', 'media-verify');
+  const verify = el('input'); verify.type = 'checkbox';
+  verifyLabel.append(verify, document.createTextNode(' He comprobado que este vídeo corresponde al informe actual'));
+  const playerStatus = el('p', 'player-status'); playerStatus.setAttribute('role', 'status');
+  const controls = el('div', 'media-controls');
+  function input(label) {
+    const wrapper = el('label', '', label); const field = el('input');
+    field.type = 'number'; field.min = '0'; field.step = '0.001'; field.placeholder = '0.000';
+    wrapper.append(field); controls.append(wrapper); return field;
+  }
+  const start = input('Inicio (s)'); const end = input('Fin (s)');
+  const trim = el('button', 'primary', 'Guardar recorte MP4');
+  const cancel = el('button', 'secondary', 'Cancelar recorte');
+  controls.append(trim, cancel);
+  const status = el('p', 'report-status'); status.setAttribute('role', 'status');
+  const progress = el('progress'); progress.max = 1; progress.hidden = true;
+  panel.append(choose, name, playerControls, verifyLabel, playerStatus, controls, progress, status);
+  let busy = false, filename = null, playing = false;
+  function update(data) {
+    if (!data) return;
+    const priorVerified = state.verified, priorDuration = state.duration;
+    busy = !!data.busy; filename = data.filename; playing = !!data.playing;
+    state.verified = !!data.verified; state.duration = data.duration; verify.checked = state.verified;
+    verify.disabled = !filename || !state.dto; play.disabled = !filename; stop.disabled = !playing;
+    playerStatus.textContent = data.player_status || '';
+    if (filename) playTime.max = data.duration;
+    name.textContent = filename ? filename + ' · ' + Number(data.duration).toFixed(3) + ' s' : 'Ningún vídeo seleccionado.';
+    status.textContent = data.status || '';
+    choose.disabled = busy; trim.disabled = busy || !filename; cancel.disabled = !busy;
+    progress.hidden = !busy; if (data.progress !== null && data.progress !== undefined) progress.value = data.progress; else progress.removeAttribute('value');
+    if (filename) { start.max = end.max = data.duration; }
+    if (panel.isConnected && (priorVerified !== state.verified || priorDuration !== state.duration)) {
+      const body = document.querySelector('.report-body'); if (body) drawReportBody(state, body);
+    }
+  }
+  async function refresh() { try { update(await api().media_state(kind)); } catch (_) { status.textContent = 'No se pudo consultar el vídeo.'; } }
+  choose.addEventListener('click', async () => {
+    choose.disabled = true;
+    try { const result = await api().choose_media(kind); if (result.error) status.textContent = result.error; else if (result.cancelled) status.textContent = 'Selección cancelada.'; else { update(result); } }
+    catch (_) { status.textContent = 'No se pudo seleccionar el vídeo.'; }
+    finally { choose.disabled = busy; }
+  });
+  play.addEventListener('click', async () => {
+    if (!playTime.value || !playTime.validity.valid || Number(playTime.value) >= state.duration) { playerStatus.textContent = 'Introduce un tiempo válido del archivo.'; return; }
+    const ok = await api().play_media(kind, Number(playTime.value), false);
+    await refresh();
+    if (!ok) playerStatus.textContent = 'No se pudo iniciar el reproductor.';
+  });
+  stop.addEventListener('click', async () => { await api().stop_media(kind); await refresh(); });
+  verify.addEventListener('change', async () => {
+    const ok = await api().verify_media(kind, verify.checked);
+    state.verified = ok && verify.checked;
+    verify.checked = state.verified;
+    drawReportBody(state, document.querySelector('.report-body'));
+  });
+  trim.addEventListener('click', async () => {
+    if (!start.value || !end.value || !start.validity.valid || !end.validity.valid || Number(start.value) >= Number(end.value)) { status.textContent = 'Introduce un inicio y un fin válidos en segundos del archivo.'; return; }
+    trim.disabled = true;
+    try { const result = await api().trim_media(kind, Number(start.value), Number(end.value)); if (result.error) status.textContent = result.error; else if (result.cancelled) status.textContent = 'Guardado cancelado.'; else await refresh(); }
+    catch (_) { status.textContent = 'No se pudo iniciar el recorte.'; }
+    finally { trim.disabled = busy || !filename; }
+  });
+  cancel.addEventListener('click', async () => { await api().cancel_trim(kind); await refresh(); });
+  panel.addEventListener('media-refresh', refresh);
+  refresh();
+  const timer = setInterval(() => { if (!panel.isConnected) clearInterval(timer); else if (busy || playing) refresh(); }, 1000);
+  return panel;
+}
 function drawReportBody(state, root) {
   root.replaceChildren();
-  if (state.dto && state.dto.report && state.dto.report.sections.length) renderReport(state.dto.report.sections[0], root);
+  if (state.dto && state.dto.report && state.dto.report.sections.length) renderReport(state.dto.report.sections[0], root, state, reportKinds[activeSection].kind);
   else { const empty = el('div', 'report-empty'); empty.append(el('span', 'empty-orbit', '✦'), el('h2', '', 'Tu próxima observación empieza aquí'), el('p', '', 'Importa un informe local o abre el ejemplo para conocer esta vista.')); root.append(empty); }
 }
 document.querySelectorAll('.nav').forEach(button => button.addEventListener('click', () => showSection(button.dataset.section)));
