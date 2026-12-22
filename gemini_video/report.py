@@ -97,7 +97,7 @@ def validate_report(report):
             raise ReportError('Duplicate ID')
         ids.add(value)
     for s in sections:
-        _obj(s, ('id', 'kind', 'source_text', 'partial'), ('duration_s', 'context', 'teams', 'players', 'narrative', 'findings', 'events', 'attributes', 'coverage', 'limitations', 'advanced_clip', 'clip_recovery', 'clip_recovery_omissions'))
+        _obj(s, ('id', 'kind', 'source_text', 'partial'), ('duration_s', 'context', 'teams', 'players', 'narrative', 'findings', 'events', 'attributes', 'coverage', 'limitations', 'advanced_clip', 'clip_recovery', 'clip_recovery_omissions', 'clip_structure_recovery'))
         unique(s['id'])
         if s['kind'] not in ('clip', 'partidos', 'jugador') or type(s['partial']) is not bool:
             raise ReportError('Invalid section')
@@ -111,6 +111,15 @@ def validate_report(report):
             if s['kind'] != 'clip': raise ReportError('Advanced data requires Clips')
             from .clip_contract import validate_clip
             validate_clip(s['advanced_clip'], s.get('duration_s'))
+        if 'clip_structure_recovery' in s:
+            from .clip_structure import CODES
+            note = s['clip_structure_recovery']
+            _obj(note, ('counts', 'provider_finish'))
+            if ('advanced_clip' not in s or note['provider_finish'] not in ('STOP', 'MAX_TOKENS', 'UNKNOWN')
+                    or not isinstance(note['counts'], dict) or not note['counts']
+                    or any(k not in CODES or type(v) is not int or not 1 <= v <= 30000
+                           for k, v in note['counts'].items())):
+                raise ReportError('Invalid structural recovery')
         if 'clip_recovery' in s:
             from .clip_contract import COLLECTIONS
             states = s['clip_recovery']
@@ -410,9 +419,17 @@ def ingest_generated_result(result, kind, *, section_id='section-1', duration_s=
             return obj
         parsed = json.loads(result.text, object_pairs_hook=pairs,
                             parse_constant=lambda _: (_ for _ in ()).throw(ReportError('Invalid number')))
-        advanced = validate_clip(parsed, duration_s)
+        from .clip_structure import recover_complete_clip
+        counts = {}
+        try:
+            advanced = validate_clip(parsed, duration_s)
+        except ReportError:
+            advanced, counts = recover_complete_clip(parsed, duration_s)
         section = {'id': section_id, 'kind': kind, 'source_text': result.text,
                    'partial': result.partial or result.finish_reason != 'STOP', 'advanced_clip': advanced}
+        if counts:
+            reason = result.finish_reason if result.finish_reason in ('STOP', 'MAX_TOKENS') else 'UNKNOWN'
+            section['clip_structure_recovery'] = {'counts': counts, 'provider_finish': reason}
         if duration_s is not None: section['duration_s'] = duration_s
         if context: section['context'] = context
         return validate_report({'version': VERSION, 'sections': [section]})

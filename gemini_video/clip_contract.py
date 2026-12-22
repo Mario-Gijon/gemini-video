@@ -94,17 +94,6 @@ def validate_clip(data, duration_s=None):
         if (coord['scale'] == 'unknown') != (length is None):
             raise ReportError('Inconsistent pitch scale')
         if coord['system'] == 'metres' and length is None: raise ReportError('Metres require dimensions')
-    def point(p):
-        if coord is None: raise ReportError('Coordinates require a pitch system')
-        _obj(p, ('x', 'y'))
-        xmax, ymax = (100, 100) if coord['system'] == 'pitch_percent' else (coord['length_m'], coord['width_m'])
-        _finite(p['x'], 0, xmax, 'Invalid pitch x')
-        _finite(p['y'], 0, ymax, 'Invalid pitch y')
-    def region(r):
-        _obj(r, ('start', 'end'))
-        point(r['start']); point(r['end'])
-        if r['start']['x'] >= r['end']['x'] or r['start']['y'] >= r['end']['y']:
-            raise ReportError('Invalid pitch region')
     indexes = {key: {} for key in COLLECTIONS}
     ids = set()
     for group in COLLECTIONS:
@@ -115,41 +104,7 @@ def validate_clip(data, duration_s=None):
             ident = _id(record['id'])
             if ident in ids: raise ReportError('Duplicate tactical ID')
             ids.add(ident); indexes[group][ident] = record
-    def check(value, kind):
-        if kind.startswith('[]'):
-            values = _list(value, 500)
-            for item in values: check(item, kind[2:])
-            if kind[2:].startswith('@') and len(set(values)) != len(values): raise ReportError('Duplicate reference')
-        elif kind.startswith('@'):
-            if _id(value) not in indexes[kind[1:]]: raise ReportError('Invalid ' + kind[1:] + ' reference')
-        elif kind == 'nullable_team':
-            if value is not None: check(value, '@teams')
-        elif kind == 'id': _id(value)
-        elif kind == 'text': _text(value, 4000)
-        elif kind == 'time': _finite(value, 0, limit, 'Invalid file time')
-        elif kind == 'jersey':
-            if type(value) is not int or not 0 <= value <= 999: raise ReportError('Invalid jersey')
-        elif kind in ENUMS:
-            if value not in ENUMS[kind]: raise ReportError('Invalid ' + kind)
-        elif kind == 'point': point(value)
-        elif kind == 'region': region(value)
-        elif kind == 'positions':
-            seen = set()
-            for item in _list(value, 100):
-                _obj(item, ('player_id', 'point'))
-                check(item['player_id'], '@players'); point(item['point'])
-                if item['player_id'] in seen: raise ReportError('Duplicate snapshot player')
-                seen.add(item['player_id'])
-            if not seen: raise ReportError('Empty snapshot')
-        elif kind == 'groups':
-            seen = set()
-            for item in _list(value, 50):
-                _obj(item, ('label', 'player_ids'))
-                _text(item['label']); check(item['player_ids'], '[]@players')
-                if not item['player_ids'] or seen.intersection(item['player_ids']): raise ReportError('Invalid structure group')
-                seen.update(item['player_ids'])
-            if not seen: raise ReportError('Empty structure')
-        else: raise ReportError('Invalid schema')
+    check = _clip_checker(coord, limit, indexes)
     for group, (required, optional) in SPECS.items():
         req, opt = _fields(required), _fields(optional)
         for record in indexes[group].values():
@@ -296,3 +251,53 @@ def clip_prompt(context='', instruction=''):
           .replace('<', '\\u003c').replace('>', '\\u003e')
         + '\n</user_data_json>'
     )
+
+
+def _clip_checker(coord, limit, indexes):
+    def point(p):
+        if coord is None: raise ReportError('Coordinates require a pitch system')
+        _obj(p, ('x', 'y'))
+        xmax, ymax = (100, 100) if coord['system'] == 'pitch_percent' else (coord['length_m'], coord['width_m'])
+        _finite(p['x'], 0, xmax, 'Invalid pitch x')
+        _finite(p['y'], 0, ymax, 'Invalid pitch y')
+    def region(r):
+        _obj(r, ('start', 'end'))
+        point(r['start']); point(r['end'])
+        if r['start']['x'] >= r['end']['x'] or r['start']['y'] >= r['end']['y']:
+            raise ReportError('Invalid pitch region')
+    def check(value, kind):
+        if kind.startswith('[]'):
+            values = _list(value, 500)
+            for item in values: check(item, kind[2:])
+            if kind[2:].startswith('@') and len(set(values)) != len(values): raise ReportError('Duplicate reference')
+        elif kind.startswith('@'):
+            if _id(value) not in indexes[kind[1:]]: raise ReportError('Invalid ' + kind[1:] + ' reference')
+        elif kind == 'nullable_team':
+            if value is not None: check(value, '@teams')
+        elif kind == 'id': _id(value)
+        elif kind == 'text': _text(value, 4000)
+        elif kind == 'time': _finite(value, 0, limit, 'Invalid file time')
+        elif kind == 'jersey':
+            if type(value) is not int or not 0 <= value <= 999: raise ReportError('Invalid jersey')
+        elif kind in ENUMS:
+            if value not in ENUMS[kind]: raise ReportError('Invalid ' + kind)
+        elif kind == 'point': point(value)
+        elif kind == 'region': region(value)
+        elif kind == 'positions':
+            seen = set()
+            for item in _list(value, 100):
+                _obj(item, ('player_id', 'point'))
+                check(item['player_id'], '@players'); point(item['point'])
+                if item['player_id'] in seen: raise ReportError('Duplicate snapshot player')
+                seen.add(item['player_id'])
+            if not seen: raise ReportError('Empty snapshot')
+        elif kind == 'groups':
+            seen = set()
+            for item in _list(value, 50):
+                _obj(item, ('label', 'player_ids'))
+                _text(item['label']); check(item['player_ids'], '[]@players')
+                if not item['player_ids'] or seen.intersection(item['player_ids']): raise ReportError('Invalid structure group')
+                seen.update(item['player_ids'])
+            if not seen: raise ReportError('Empty structure')
+        else: raise ReportError('Invalid schema')
+    return check

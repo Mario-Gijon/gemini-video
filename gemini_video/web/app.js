@@ -360,8 +360,28 @@ function renderReport(section, root, state, kind) {
     if (data.report_markdown) renderMarkdown(data.report_markdown, prose);
     else prose.textContent = 'Sin narrativa disponible.';
     overview.append(prose);
-    if (data.metadata?.coverage) overview.append(el('p', 'chart-note', data.metadata.coverage));
+    if (data.metadata?.coverage) overview.append(el('p', 'chart-note', 'Cobertura indicada · ' + data.metadata.coverage));
     if (data.limitations?.length) overview.append(el('p', 'limitations', data.limitations.join(' · ')));
+    if (section.clip_structure_recovery) {
+      const note = section.clip_structure_recovery;
+      const labels = {
+        jersey_decimal:'Dorsales decimales normalizados',
+        invalid_optional:'Campos opcionales inválidos omitidos',
+        invalid_record:'Registros inválidos omitidos',
+        invalid_collection:'Bloques inválidos no disponibles',
+        missing_reference:'Referencias no disponibles omitidas',
+        invalid_markdown:'Narrativas inválidas omitidas',
+        invalid_suggestions:'Sugerencias inválidas omitidas',
+        dangling_optional_reference:'Referencias opcionales sin destino omitidas',
+        invalid_limitations:'Limitaciones inválidas omitidas'
+      };
+      overview.append(el('p', 'chart-note', 'Recuperación estructural · Respuesta del proveedor: ' + note.provider_finish));
+      const detail = el('details');
+      detail.append(el('summary', '', 'Detalle de recuperación'));
+      for (const [key, count] of Object.entries(note.counts))
+        detail.append(el('p', 'chart-note', (labels[key] || 'Omisión') + ' · ' + count));
+      overview.append(detail);
+    }
     if (section.clip_recovery) {
       const recovery = el('details');
       recovery.append(el('summary', '', 'Recuperación parcial'));

@@ -1020,6 +1020,8 @@ class Bridge:
             if envelope['format'] == 'gemini-video-result':
                 doc = {'format': 'gemini-video-document', 'version': 1, 'current': {'origin': 'generated', 'report': envelope['report'], 'result': envelope}, 'attempts': []}
             else: doc = envelope
+            from .clip_structure import recover_saved_document
+            doc = recover_saved_document(doc)
             token = self._register_document(kind, doc['current'], doc['attempts'])
             self.verify_media(kind, False)
             self.stop_media(kind)
