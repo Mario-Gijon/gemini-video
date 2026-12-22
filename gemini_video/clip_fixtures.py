@@ -65,6 +65,28 @@ def advanced_clip_dto():
     return semantic_dto(ingest_generated_result(result, 'clip', duration_s=12))
 
 
+def advanced_clip_partial_dto(sparse=False):
+    """Recover a synthetic truncated response through the same C0 reader."""
+    import json
+    from types import SimpleNamespace
+    from .report import ingest_generated_result, semantic_dto
+    if sparse:
+        # The small forward-reference example used by the C0 recovery tests.
+        raw = ('{"contract":"gemini-video-clips","version":1,"metadata":{"duration_s":12},'
+               '"coordinate_system":null,"teams":[{"id":"ta","name":"A"}],'
+               '"event_types":[{"id":"pass","category":"build_up","label":"Pase"}],'
+               '"events":[{"id":"e","time_s":2,"type_id":"pass","description":"Visible",'
+               '"basis":"observed","evidence_ids":["future"]},{"id":"next","time_s":')
+    else:
+        data = advanced_clip_fixture()
+        evidence = data.pop('evidence')
+        # Keep the complete evidence record and truncate the next array entry.
+        raw = json.dumps(data, ensure_ascii=False)[:-1] + ', "evidence":[' + json.dumps(
+            evidence[0], ensure_ascii=False) + ', {"id":'
+    result = SimpleNamespace(text=raw, partial=True, finish_reason='MAX_TOKENS')
+    return semantic_dto(ingest_generated_result(result, 'clip', duration_s=12))
+
+
 def demo_clip_result(result):
     from dataclasses import replace
     import json

@@ -359,11 +359,6 @@ function renderReport(section, root, state, kind) {
       answer.append(content); panel.append(answer);
     }
     panel.prepend(overview);
-    const evidence = reportCard('Evidencias');
-    for (const item of data.evidence || []) {
-      evidence.append(el('p', 'report-prose', stamp(item.start_s) + '–' + stamp(item.end_s) + ' · ' + item.basis + ' · ' + item.observation));
-    }
-    if (data.evidence?.length) panel.append(evidence);
     const raw = el('details'); raw.append(el('summary', '', 'Respuesta original'), el('pre', 'report-prose', section.source_text));
     overview.append(raw); root.append(panel); return;
   }
@@ -896,7 +891,8 @@ function disposeClipPlayer() {
 }
 function clipSeek(seconds, autoplay = false) {
   const player = clipMount;
-  if (!player || !player.state.verified || typeof seconds !== 'number' ||
+  if (!player || !player.state.verified || !player.state.selection || player.state.sourceChanged ||
+      (player.state.resultSelection && player.state.resultSelection !== player.state.selection) || typeof seconds !== 'number' ||
       !Number.isFinite(seconds) || seconds < 0 || seconds >= player.state.duration) return false;
   return player.seek(seconds, autoplay);
 }
@@ -955,12 +951,20 @@ function mountClips() {
     position.max = String(Math.max(duration, 1)); position.value = String(safeTime());
     clock.textContent = stamp(safeTime()) + ' / ' + stamp(duration);
     play.textContent = video.paused ? '▶ Reproducir' : 'Ⅱ Pausar';
+    state.clipVisuals?.sync(safeTime());
   }
   async function seek(seconds, autoplay) {
     if (failed || !previewUrl || !Number.isFinite(seconds) || seconds < 0 ||
-        seconds >= state.duration || !Number.isFinite(video.duration)) return false;
+        seconds >= state.duration || !Number.isFinite(video.duration) || seconds >= video.duration) return false;
+    const requested = selection, source = previewUrl;
     try {
-      video.currentTime = Math.min(seconds, Math.max(0, video.duration - .01));
+      const media = await api().media_state('clip');
+      if (disposed || !media.verified || media.source_changed || media.selection !== requested ||
+          selection !== requested || previewUrl !== source || !state.verified ||
+          (state.resultSelection && state.resultSelection !== requested)) {
+        update(media); return false;
+      }
+      video.currentTime = seconds;
       if (autoplay) await video.play();
       showClock(); return true;
     } catch (_) { playerStatus.textContent = 'No se pudo mover la reproducción.'; return false; }
@@ -983,7 +987,7 @@ function mountClips() {
     }
     state.selection = next; state.duration = data.duration || null; state.filename = data.filename || null;
     state.sourceChanged = !!data.source_changed;
-    state.verified = !!data.verified; busyMedia = !!data.busy;
+    state.verified = !!data.verified && (!state.resultSelection || state.resultSelection === next); busyMedia = !!data.busy;
     playerArea.hidden = !state.filename; dropZone.classList.toggle('compact-drop', !!state.filename);
     dropText.textContent = state.filename ? 'O arrastra otro vídeo aquí' : 'Arrastra aquí un vídeo MP4 o MOV';
     choose.hidden = !!state.filename;
@@ -1062,8 +1066,8 @@ function mountClips() {
     } catch (_) { playerStatus.textContent = 'No se pudo iniciar FFplay.'; }
   });
   const clipRanges = {reset() { const target = tools.querySelector('.clip-range-status'); if (target) target.textContent = ''; }};
-  clipMount = {state, seek, dispose() {
-    disposed = true; clearInterval(timer); unload(); page.remove();
+  clipMount = {state, seek, time: safeTime, dispose() {
+    disposed = true; clearInterval(timer); state.clipVisuals?.dispose(); state.clipVisuals = null; unload(); page.remove();
   }, setRange(a, b) {
     const start = tools.querySelector('[data-clip-start]'), end = tools.querySelector('[data-clip-end]');
     if (start && end && state.verified && Number.isFinite(a) && Number.isFinite(b) && a >= 0 && a < b && b <= state.duration) {
@@ -1187,6 +1191,7 @@ function drawClipSetup(state, root) {
       if (attempt.dto) {
         state.dto = attempt.dto; state.documentId = attempt.document_id; state.rawError = '';
         state.resultSelection = attempt.selection || selection;
+        state.verified = !!state.verified && state.resultSelection === state.selection;
         state.provenance = ['Generación', attempt.project, attempt.model, attempt.filename, attempt.finish_reason].filter(Boolean).join(' · ');
         state.metrics = attempt.metrics || '';
         state.lastSetup = [projectName, data.model, data.mode, data.thinking, data.resolution, data.fps && (data.fps + ' FPS')].filter(Boolean).join(' · ');
@@ -1255,6 +1260,8 @@ function drawClipSaved(state, root) {
 
 function drawClipResults(state, root) {
   if (!root) return;
+  state.clipVisuals?.dispose();
+  state.clipVisuals = null;
   root.replaceChildren();
   if (!state.dto?.report?.sections?.length) return;
   const section = state.dto.report.sections[0];
@@ -1281,12 +1288,30 @@ function drawClipResults(state, root) {
       try {
         const ok = await api().verify_media('clip', wanted, state.selection);
         state.verified = !!ok && wanted; check.checked = state.verified;
+        if (state.verified) state.resultSelection = state.selection;
         drawClipResults(state, root);
       } catch (_) { check.checked = false; state.verified = false; }
     });
     root.append(label);
   }
   const advanced = section.advanced_clip;
+  if (advanced) {
+    const host = el('div', 'clip-visuals-slot'); root.append(host);
+    if (state.tacticsSource !== advanced) {
+      state.tacticsSource = advanced; state.tacticsView = {};
+    }
+    state.clipVisuals = ClipVisuals.render(host, advanced, state.dto.clip_visualizations?.[section.id], {
+      duration: section.duration_s ?? advanced.metadata?.duration_s,
+      currentTime: () => clipMount?.time() || 0,
+      saved: state.tacticsView,
+      verified: () => !!state.verified && !!state.selection && (!state.resultSelection || state.resultSelection === state.selection),
+      canSeek: t => !!state.verified && !!state.selection && (!state.resultSelection || state.resultSelection === state.selection) &&
+        Number.isFinite(t) && t >= 0 && t < state.duration && !state.sourceChanged,
+      canCut: t => !!state.verified && Number.isFinite(t) && t <= state.duration && !state.sourceChanged,
+      seek: t => clipSeek(t),
+      cut: async (a, b) => { if (await clipSeek(a)) clipMount?.setRange(a, b); }
+    });
+  }
   const events = advanced?.events || section.events || [];
   if (events.length) {
     const timeline = reportCard('Línea de tiempo', 'SEGUNDOS DEL ARCHIVO');
@@ -1304,7 +1329,7 @@ function drawClipResults(state, root) {
       if (Number.isFinite(event.end_s) && event.end_s > event.time_s) {
         const range = el('button', 'secondary', 'Recortar');
         range.disabled = !state.verified || event.end_s > state.duration;
-        range.addEventListener('click', () => { clipSeek(event.time_s); clipMount?.setRange(event.time_s, event.end_s); });
+        range.addEventListener('click', async () => { if (await clipSeek(event.time_s)) clipMount?.setRange(event.time_s, event.end_s); });
         row.append(range);
       }
       list.append(row);

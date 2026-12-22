@@ -51,8 +51,10 @@ def bridge_message(raw):
 def html_document(media_origin=None):
     assets = Path(__file__).parent / "web"
     template = (assets / "index.html").read_text(encoding="utf-8")
-    style = (assets / "style.css").read_text(encoding="utf-8")
-    script = (assets / "app.js").read_text(encoding="utf-8")
+    style = "\n".join((assets / name).read_text(encoding="utf-8")
+                      for name in ("style.css", "clip_visuals.css"))
+    script = "'use strict';\n" + "\n".join((assets / name).read_text(encoding="utf-8")
+                                          for name in ("clip_visuals.js", "app.js"))
     digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
     if media_origin is not None:
         # Only the native server supplies this value.

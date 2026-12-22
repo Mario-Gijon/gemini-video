@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 # Chromium and the demo process must never inherit the user's configuration.
 if __name__ == "__main__" and "--isolated" not in sys.argv:
@@ -25,6 +26,16 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+
+def wait_for_js(page, expression, timeout=15):
+    # Poll from Python so strict CSP remains enabled during the test.
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if page.evaluate(expression):
+            return
+        time.sleep(.1)
+    raise TimeoutError(expression)
 
 
 def main(capture=False):
@@ -96,16 +107,16 @@ def main(capture=False):
                 page.get_by_text('Proyecto actualizado.').wait_for()
                 page.locator('#close-settings').click()
                 page.locator('#project').select_option(label='Proyecto ficticio')
-                page.wait_for_function("() => current && current.selected === document.querySelector('#project').value && !!current.selected")
+                wait_for_js(page, "() => current && current.selected === document.querySelector('#project').value && !!current.selected")
                 page.reload()
-                page.wait_for_function("document.querySelector('#project').value !== ''")
+                wait_for_js(page, "document.querySelector('#project').value !== ''")
                 page.locator('#demo-playground-input').set_input_files({'name': 'fixture-sintetico.mp4', 'mimeType': 'video/mp4', 'buffer': b'synthetic-not-video'})
                 page.locator('#filename').get_by_text('fixture-sintetico.mp4').wait_for()
                 page.locator('#mode').select_option('STATIC')
                 page.locator('#fps').fill('2')
                 page.locator('#resolution').select_option('LOW')
                 page.locator('#remove-video').click()
-                page.wait_for_function("() => current && !current.filename")
+                wait_for_js(page, "() => current && !current.filename")
                 assert page.locator('#input-kind').inner_text() == 'Entrada de texto'
                 assert 'Vídeo opcional' in page.locator('#video-help').inner_text()
                 for selector in ('#mode-field', '#resolution-field', '#fps-field', '#remove-video'):
@@ -182,7 +193,7 @@ def main(capture=False):
                 page.locator('#scenario').select_option('success')
                 page.locator('#catalog-scenario').select_option('flash')
                 page.locator('#update-models').click()
-                page.wait_for_function("() => document.querySelector('#model').value === 'gemini-3.8-flash'")
+                wait_for_js(page, "() => document.querySelector('#model').value === 'gemini-3.8-flash'")
                 assert page.locator('#model option[value=gemini-helium]').count() == 0
                 for selector in ('#mode-field', '#thinking-field', '#resolution-field', '#fps-field'):
                     assert page.locator(selector).is_hidden()
@@ -191,10 +202,10 @@ def main(capture=False):
                 assert requests[-1]['options'] == {'model': 'gemini-3.8-flash'}
                 page.locator('#catalog-scenario').select_option('text')
                 page.locator('#update-models').click()
-                page.wait_for_function("() => document.querySelector('#model').value === 'synthetic-text'")
+                wait_for_js(page, "() => document.querySelector('#model').value === 'synthetic-text'")
                 assert page.locator('#analyze').is_disabled()
                 page.locator('#remove-video').click()
-                page.wait_for_function("() => current && !current.filename")
+                wait_for_js(page, "() => current && !current.filename")
                 assert page.locator('#analyze').is_enabled()
                 page.locator('#catalog-scenario').select_option('error')
                 page.locator('#update-models').click()
@@ -206,7 +217,7 @@ def main(capture=False):
                 assert page.locator('#analyze').is_disabled()
                 page.locator('#catalog-scenario').select_option('default')
                 page.locator('#update-models').click()
-                page.wait_for_function("() => document.querySelector('#model').value === 'gemini-helium'")
+                wait_for_js(page, "() => document.querySelector('#model').value === 'gemini-helium'")
                 assert all(set(body) == {'scenario'} for body in catalog_requests)
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 context.close()
