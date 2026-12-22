@@ -306,3 +306,183 @@ for (const name of ['dragleave', 'drop']) drop.addEventListener(name, () => drop
 document.addEventListener('dragover', event => event.preventDefault());
 document.addEventListener('drop', event => event.preventDefault());
 window.addEventListener('pywebviewready', () => { refresh(); setInterval(refresh, 300); });
+
+// The report workspace consumes only validated semantic DTOs from the bridge.
+const reportKinds = {
+  clips: {kind: 'clip', title: 'Clips', eyebrow: 'ANÁLISIS DE SECUENCIAS', description: 'Una mirada clara a cada momento del juego.', context: 'Contexto del clip', placeholder: 'Describe la jugada o el foco de observación…'},
+  partidos: {kind: 'partidos', title: 'Partidos', eyebrow: 'VISIÓN DE EQUIPO', description: 'Explora el partido a través de la evidencia observada.', context: 'Contexto del partido', placeholder: 'Equipos, competición o aspectos a observar…'},
+  jugadores: {kind: 'jugador', title: 'Jugadores', eyebrow: 'PERFIL DE JUEGO', description: 'Reúne las acciones y observaciones de un jugador.', context: 'Contexto del jugador', placeholder: 'Jugador, dorsal o rol que quieres observar…'}
+};
+const reportState = {};
+let activeSection = 'playground';
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function stamp(seconds) {
+  const value = Math.floor(seconds);
+  return Math.floor(value / 60) + ':' + String(value % 60).padStart(2, '0');
+}
+function reportCard(title, subtitle) {
+  const card = el('section', 'report-card');
+  const header = el('div', 'report-card-head');
+  header.append(el('h2', '', title));
+  if (subtitle) header.append(el('span', 'card-caption', subtitle));
+  card.append(header); return card;
+}
+function renderReport(section, root) {
+  const teams = new Map((section.teams || []).map(x => [x.id, x]));
+  const players = new Map((section.players || []).map(x => [x.id, x]));
+  const events = new Map((section.events || []).map(x => [x.id, x]));
+  const panel = el('div', 'report-content');
+  const overview = reportCard('Lectura general', section.partial ? 'PARCIAL' : 'INFORME');
+  if (section.partial) overview.append(el('div', 'partial-banner', 'Informe parcial · La evidencia puede estar incompleta.'));
+  const narrative = section.narrative || [];
+  if (narrative.length) narrative.forEach(n => overview.append(el('p', 'report-prose', n.text)));
+  else if (section.source_text) overview.append(el('p', 'report-prose', section.source_text));
+  else overview.append(el('p', 'report-prose muted', 'Sin narrativa disponible.'));
+  if (section.context) overview.append(el('p', 'limitations', 'Contexto: ' + section.context));
+  if (section.coverage) { const coverage = el('div', 'coverage'); coverage.append(el('b', '', 'Cobertura'), el('span', '', section.coverage)); overview.append(coverage); }
+  if (section.limitations && section.limitations.length) overview.append(el('p', 'limitations', 'Limitaciones: ' + section.limitations.join(' · ')));
+  panel.append(overview);
+  const rows = el('div', 'report-grid');
+  const timeline = reportCard('Línea de tiempo', (section.events || []).length + ' EVENTOS OBSERVADOS');
+  const list = el('div', 'timeline');
+  for (const event of [...(section.events || [])].sort((a,b) => a.time_s-b.time_s)) {
+    const row = el('div', 'event'); row.id = 'event-' + event.id;
+    const time = el('a', 'time', stamp(event.time_s)); time.href = '#event-' + event.id; time.title = 'Tiempo del archivo · sin reproducción';
+    const body = el('div', 'event-body');
+    body.append(el('strong', '', event.type));
+    if (event.description) body.append(el('p', '', event.description));
+    const details = [];
+    if (event.team_id && teams.has(event.team_id)) details.push(teams.get(event.team_id).name);
+    for (const participant of event.participants || []) {
+      const p = players.get(participant.player_id);
+      if (p) details.push((p.name || 'Jugador') + (p.jersey !== undefined ? ' · #' + p.jersey : ''));
+      else if (participant.jersey !== undefined) details.push('#' + participant.jersey);
+      else if (participant.unknown) details.push('Participante desconocido');
+    }
+    if (event.game_clock) details.push('Reloj de juego ' + event.game_clock);
+    if (event.end_s !== undefined) details.push('Hasta ' + stamp(event.end_s));
+    if (event.outcome) details.push('Desenlace: ' + event.outcome);
+    if (event.confidence) details.push('Confianza: ' + event.confidence);
+    if (event.zone) details.push('Zona: ' + event.zone);
+    if (event.limitations) details.push('Limitaciones: ' + event.limitations.join(', '));
+    if (details.length) body.append(el('small', '', details.join('  /  ')));
+    row.append(time, body); list.append(row);
+  }
+  if (!list.childElementCount) list.append(el('p', 'muted', 'No hay eventos registrados.'));
+  timeline.append(list, el('p', 'evidence-note', 'Tiempos del archivo como evidencia · sin reproducción en esta versión'));
+  rows.append(timeline);
+  const side = el('div', 'report-side');
+  const roster = reportCard('En la muestra', 'IDENTIDADES OBSERVADAS');
+  if ((section.teams || []).length) for (const team of section.teams) {
+    const teamRow = el('div', 'team-row'); teamRow.append(el('span', 'team-dot'), el('strong', '', team.name)); roster.append(teamRow);
+    const members = (section.players || []).filter(p => p.team_id === team.id);
+    for (const player of members) roster.append(el('div', 'player-row', (player.jersey !== undefined ? '#' + player.jersey + '  ' : '') + (player.name || 'Jugador sin nombre') + (player.role ? ' · ' + player.role : '')));
+  }
+  for (const player of (section.players || []).filter(p => !p.team_id)) roster.append(el('div', 'player-row', (player.jersey !== undefined ? '#' + player.jersey + '  ' : '') + (player.name || 'Jugador sin nombre')));
+  if (!(section.teams || []).length && !(section.players || []).length) roster.append(el('p', 'muted', 'Sin identidades registradas.'));
+  side.append(roster);
+  const observed = section.events || [];
+  if (observed.length) {
+    const counts = new Map();
+    observed.forEach(event => counts.set(event.type, (counts.get(event.type) || 0) + 1));
+    const chart = reportCard('Tipos de evento', 'RECUENTO OBSERVADO');
+    const maximum = Math.max(...counts.values());
+    for (const [type, count] of counts) {
+      const line = el('div', 'bar-row');
+      const label = el('div', 'bar-label'); label.append(el('span', '', type), el('strong', '', String(count)));
+      const track = el('div', 'bar-track'); const fill = el('div', 'bar-fill'); fill.style.width = (100 * count / maximum) + '%'; track.append(fill);
+      line.append(label, track); chart.append(line);
+    }
+    chart.append(el('p', 'chart-note', 'Solo eventos registrados en este informe; no son estadísticas del partido.'));
+    side.append(chart);
+  }
+  const findings = [...(section.findings || []).map(f => ({title:'Hallazgo', text:f.text, refs:f.evidence_ids, confidence:f.confidence, limitations:f.limitations})), ...(section.attributes || []).map(a => ({title:a.name, text:(a.assessment ? a.assessment + ' · ' : '') + a.justification, refs:a.evidence_ids, confidence:a.confidence, limitations:a.limitations}))];
+  if (findings.length) {
+    const insights = reportCard('Claves observadas', 'LECTURA CUALITATIVA');
+    for (const finding of findings) {
+      const item = el('div', 'insight'); item.append(el('strong', '', finding.title), el('p', '', finding.text));
+      if (finding.confidence) item.append(el('p', 'chart-note', 'Confianza: ' + finding.confidence));
+      if (finding.limitations && finding.limitations.length) item.append(el('p', 'chart-note', 'Limitaciones: ' + finding.limitations.join(' · ')));
+      const refs = (finding.refs || []).map(id => events.get(id)).filter(Boolean);
+      if (refs.length) { const links = el('small', 'evidence-links', 'Evidencia · '); refs.forEach((event, index) => { if (index) links.append(document.createTextNode(' / ')); const link = el('a', '', stamp(event.time_s)); link.href = '#event-' + event.id; links.append(link); }); item.append(links); }
+      insights.append(item);
+    }
+    side.append(insights);
+  }
+  rows.append(side); panel.append(rows); root.append(panel);
+}
+function showSection(name) {
+  activeSection = name;
+  document.querySelectorAll('.nav').forEach(button => {
+    const active = button.dataset.section === name;
+    button.classList.toggle('active', active);
+    if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
+  });
+  byId('playground-view').hidden = name !== 'playground';
+  byId('report-view').hidden = name === 'playground';
+  byId('crumb').textContent = name === 'playground' ? 'Playground' : reportKinds[name].title;
+  if (name === 'playground') return;
+  const config = reportKinds[name];
+  const state = reportState[name] || (reportState[name] = {context:'', prompt:'', dto:null, message:'', pending:false});
+  const root = byId('report-view'); root.replaceChildren();
+  const hero = el('div', 'report-hero');
+  const intro = el('div', 'report-intro'); intro.append(el('div', 'eyebrow', config.eyebrow), el('h1', '', config.title), el('p', '', config.description));
+  const badge = el('div', 'hero-badge'); badge.append(el('span', 'badge-icon', '✦'), el('span', '', 'TU ESPACIO DE\nOBSERVACIÓN'));
+  hero.append(intro, badge); root.append(hero);
+  const toolbar = el('div', 'report-toolbar');
+  const summary = el('div'); summary.append(el('strong', '', 'Informes locales'), el('p', '', 'Abre un informe o explora un ejemplo sintético.'));
+  const buttons = el('div', 'toolbar-buttons');
+  const example = el('button', 'secondary', 'Ver ejemplo');
+  const open = el('button', 'primary', 'Importar informe');
+  const message = el('p', 'report-status', state.message); message.setAttribute('role','status');
+  example.disabled = open.disabled = state.pending;
+  async function loadReport(importFile) {
+    if (state.pending) return;
+    state.pending = true;
+    state.message = importFile ? 'Esperando selección del informe…' : 'Cargando ejemplo…';
+    example.disabled = open.disabled = true;
+    message.textContent = state.message;
+    try {
+      const result = await (importFile ? api().choose_report(config.kind) : api().report_fixture(config.kind));
+      if (!result) throw Error();
+      if (result.error) state.message = result.error;
+      else if (result.cancelled) state.message = 'Importación cancelada.';
+      else {
+        state.dto = result;
+        state.message = importFile ? 'Informe importado.' : 'Ejemplo sintético cargado.';
+      }
+    } catch (_) {
+      state.message = importFile ? 'No se pudo importar el informe.' : 'No se pudo cargar el ejemplo.';
+    } finally {
+      state.pending = false;
+      if (activeSection === name) {
+        const view = byId('report-view');
+        view.querySelectorAll('.toolbar-buttons button').forEach(button => { button.disabled = false; });
+        view.querySelector('.report-status').textContent = state.message;
+        drawReportBody(state, view.querySelector('.report-body'));
+      }
+    }
+  }
+  example.addEventListener('click', () => loadReport(false));
+  open.addEventListener('click', () => loadReport(true));
+  buttons.append(example, open); toolbar.append(summary, buttons); root.append(toolbar, message);
+  const context = el('details', 'context-box'); const title = el('summary', '', 'Preparar contexto'); context.append(title, el('p', '', 'Guarda notas de trabajo en esta vista. La generación especializada llegará en una fase posterior.'));
+  const contextGrid = el('div', 'context-grid');
+  for (const [field, label, placeholder] of [['context', config.context, config.placeholder], ['prompt', 'Instrucción de trabajo', '¿Qué te gustaría investigar?']]) {
+    const wrapper = el('label', '', label); const input = el('textarea'); input.rows = 2; input.placeholder = placeholder; input.value = state[field]; input.addEventListener('input', () => { state[field] = input.value; }); wrapper.append(input); contextGrid.append(wrapper);
+  }
+  context.append(contextGrid); root.append(context);
+  const body = el('div', 'report-body'); root.append(body);
+  drawReportBody(state, body);
+}
+function drawReportBody(state, root) {
+  root.replaceChildren();
+  if (state.dto && state.dto.report && state.dto.report.sections.length) renderReport(state.dto.report.sections[0], root);
+  else { const empty = el('div', 'report-empty'); empty.append(el('span', 'empty-orbit', '✦'), el('h2', '', 'Tu próxima observación empieza aquí'), el('p', '', 'Importa un informe local o abre el ejemplo para conocer esta vista.')); root.append(empty); }
+}
+document.querySelectorAll('.nav').forEach(button => button.addEventListener('click', () => showSection(button.dataset.section)));

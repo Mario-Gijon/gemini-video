@@ -201,7 +201,7 @@ def inside(fixture, capture, default_entrypoint=False, catalog_only=False):
                 outcome["ok"] = True
                 print("PASS: default entrypoint, WebKit three widths, manual catalog refresh and project switching", flush=True)
                 return
-            assert js("Object.keys(window.pywebview.api).sort().join(',') === 'analyze,choose_video,copy_result,profile_action,remove_video,save_access,save_result,select_model,state,update_models'")
+            assert js("Object.keys(window.pywebview.api).sort().join(',') === 'analyze,choose_report,choose_video,copy_result,profile_action,remove_video,report_fixture,save_access,save_result,select_model,state,update_models'")
             from webview.dom import _dnd_state
             wait_for(lambda: _dnd_state["num_listeners"] > 0, "native drop registration")
             assert js("document.getElementById('fps').disabled")

@@ -62,3 +62,5 @@ See GV-03 (validation evidence kept outside the public repository) for manual mo
 ## Browser QA demo (development only)
 
 The explicit local synthetic browser harness is started with `.venv/bin/python -m gemini_video --browser-demo`. It binds only to an ephemeral `127.0.0.1` port and stops with Ctrl-C. Use only fictitious project names and inputs; it accepts no API keys. Names and the selected ID exist only in the synthetic server memory and survive page refresh only until that server exits. It is isolated from desktop profiles, uploads no video bytes, and never contacts Gemini. See synthetic QA evidence and reproducible commands (validation evidence kept outside the public repository).
+
+H2 adds local report views for Clips, Partidos and Jugadores. Use **Importar informe** in the desktop app to select a local report, or **Ver ejemplo** for an offline synthetic fixture. Context notes remain in memory; specialized generation and video playback are deferred. See H2 evidence and limitations (validation evidence kept outside the public repository).

@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import stat
 
 from .credentials import ProfileCredential, CredentialError, CredentialEmptyError, CredentialFormatError, StorageError, CredentialStore
 from .profiles import ProfileStore, MemoryProfiles
@@ -14,6 +15,8 @@ from .options import MODEL, FLASH, Options, capabilities, effective_options
 from .catalog import CatalogError, Entry, catalog_message, list_models, filter_models
 from .session import Session, demo_run, live_run
 from .ui_text import ERRORS, format_metrics
+from .report import import_text, semantic_dto, ReportError, MAX_TEXT
+from .report_fixtures import fixture
 
 VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpeg", ".mpg", ".wmv", ".flv", ".3gp"}
 
@@ -332,6 +335,40 @@ class Bridge:
                 self._status = "No se pudo abrir el selector."
                 self._changed()
             return False
+        finally:
+            self._end_dialog()
+
+    def report_fixture(self, kind):
+        try:
+            return fixture(kind)
+        except (ValueError, ReportError):
+            return None
+
+    def choose_report(self, kind):
+        """Read only a single file explicitly selected in the native dialog."""
+        if kind not in ('clip', 'partidos', 'jugador') or not self._begin_dialog():
+            return {'error': 'No se pudo abrir el informe.'}
+        try:
+            import webview
+            selected = self._window.create_file_dialog(webview.FileDialog.OPEN,
+                file_types=('Informes (*.json;*.txt;*.md)',))
+            if not selected:
+                return {'cancelled': True}
+            if len(selected) != 1:
+                raise ValueError('Invalid selection')
+            path = Path(selected[0])
+            if not path.is_absolute() or path.suffix.lower() not in ('.json', '.txt', '.md'):
+                raise ValueError('Invalid selection')
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_CLOEXEC', 0))
+            with os.fdopen(fd, 'rb') as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ValueError('Not a regular file')
+                data = stream.read(MAX_TEXT * 4 + 1)
+            if len(data) > MAX_TEXT * 4:
+                raise ValueError('Too large')
+            return semantic_dto(import_text(data.decode('utf-8'), kind))
+        except Exception:
+            return {'error': 'No se pudo leer o validar el informe seleccionado.'}
         finally:
             self._end_dialog()
 

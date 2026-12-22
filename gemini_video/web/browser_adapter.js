@@ -16,6 +16,8 @@
   };
   window.pywebview = {api: {
     state: () => request('state'),
+    report_fixture: kind => request('report-fixture', {kind}),
+    choose_report: () => Promise.resolve({error: 'La importación solo está disponible en la aplicación de escritorio.'}),
     choose_video: () => { input.click(); return Promise.resolve(true); },
     remove_video: () => request('remove-video'),
     update_models: () => request('models', {scenario: catalogScenario.value}),

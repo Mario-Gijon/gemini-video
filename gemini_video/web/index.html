@@ -13,18 +13,18 @@
     <div class="brand"><span class="mark" aria-hidden="true">✦</span><span class="side-label">Gemini Video</span></div>
     <div class="nav-caption side-label">ESPACIO DE TRABAJO</div>
     <nav>
-      <button class="nav active" id="playground" aria-label="Playground" aria-current="page" title="Playground"><span aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span><span class="side-label">Playground</span></button>
-      <button class="nav" disabled aria-label="Clips" title="Clips"><span aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg></span><span class="side-label">Clips</span></button>
-      <button class="nav" disabled aria-label="Partidos" title="Partidos"><span aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14"/><circle cx="12" cy="12" r="3"/></svg></span><span class="side-label">Partidos</span></button>
-      <button class="nav" disabled aria-label="Jugadores" title="Jugadores"><span aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg></span><span class="side-label">Jugadores</span></button>
+      <button class="nav active" id="playground" data-section="playground" aria-label="Playground" aria-current="page" title="Playground"><span aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span><span class="side-label">Playground</span></button>
+      <button class="nav" data-section="clips" aria-label="Clips" title="Clips"><span aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg></span><span class="side-label">Clips</span></button>
+      <button class="nav" data-section="partidos" aria-label="Partidos" title="Partidos"><span aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14"/><circle cx="12" cy="12" r="3"/></svg></span><span class="side-label">Partidos</span></button>
+      <button class="nav" data-section="jugadores" aria-label="Jugadores" title="Jugadores"><span aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg></span><span class="side-label">Jugadores</span></button>
     </nav>
     <button class="collapse" id="collapse" aria-label="Plegar barra lateral" aria-expanded="true" title="Plegar barra lateral"><span aria-hidden="true">⇤</span><span class="side-label">Plegar barra</span></button>
   </aside>
   <main>
-    <header class="topbar"><span>Espacio de trabajo <span class="muted">/</span> <strong>Playground</strong></span>
+    <header class="topbar"><span>Espacio de trabajo <span class="muted">/</span> <strong id="crumb">Playground</strong></span>
       <button id="settings" class="secondary"><span aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m9 3-.6 2.4-2 .9-2.2-.8-2 3.5 1.8 1.7v2.6L2.2 15l2 3.5 2.2-.8 2 .9L9 21h4l.6-2.4 2-.9 2.2.8 2-3.5-1.8-1.7v-2.6L19.8 9l-2-3.5-2.2.8-2-.9L13 3z"/></svg></span> Ajustes</button></header>
     <div class="workspace">
-      <div class="intro"><div class="eyebrow"><span class="dot"></span> PLAYGROUND</div>
+      <div id="playground-view"><div class="intro"><div class="eyebrow"><span class="dot"></span> PLAYGROUND</div>
         <h1>Gemini Video Playground</h1><p>Analiza una instrucción con o sin vídeo y explora la respuesta del modelo.</p></div>
       <div id="demo" class="demo" hidden>Simulación sin conexión · No se envían datos</div>
       <div id="access" class="access"></div>
@@ -63,6 +63,8 @@
           </section>
         </div>
       </div>
+      </div>
+      <div id="report-view" hidden></div>
     </div>
   </main>
 </div>
