@@ -97,7 +97,7 @@ def validate_report(report):
             raise ReportError('Duplicate ID')
         ids.add(value)
     for s in sections:
-        _obj(s, ('id', 'kind', 'source_text', 'partial'), ('duration_s', 'context', 'teams', 'players', 'narrative', 'findings', 'events', 'attributes', 'coverage', 'limitations'))
+        _obj(s, ('id', 'kind', 'source_text', 'partial'), ('duration_s', 'context', 'teams', 'players', 'narrative', 'findings', 'events', 'attributes', 'coverage', 'limitations', 'advanced_clip', 'clip_recovery', 'clip_recovery_omissions'))
         unique(s['id'])
         if s['kind'] not in ('clip', 'partidos', 'jugador') or type(s['partial']) is not bool:
             raise ReportError('Invalid section')
@@ -107,6 +107,36 @@ def validate_report(report):
         for key in ('context', 'coverage'):
             if key in s: _text(s[key], 20000)
         if 'limitations' in s: _strings(s['limitations'])
+        if 'advanced_clip' in s:
+            if s['kind'] != 'clip': raise ReportError('Advanced data requires Clips')
+            from .clip_contract import validate_clip
+            validate_clip(s['advanced_clip'], s.get('duration_s'))
+        if 'clip_recovery' in s:
+            from .clip_contract import COLLECTIONS
+            states = s['clip_recovery']
+            if 'advanced_clip' not in s or not s['partial'] or not isinstance(states, dict) or set(states) != set(COLLECTIONS):
+                raise ReportError('Invalid Clips recovery')
+            for key, state in states.items():
+                value = s['advanced_clip'].get(key)
+                if state not in ('closed', 'partial', 'unknown') or (state != 'unknown' and not isinstance(value, list)) or (state == 'unknown' and value is not None):
+                    raise ReportError('Invalid Clips collection state')
+        if 'clip_recovery_omissions' in s:
+            from .clip_contract import SPECS, _fields
+            if 'clip_recovery' not in s: raise ReportError('Missing Clips recovery')
+            seen = set()
+            for note in _list(s['clip_recovery_omissions']):
+                _obj(note, ('collection', 'id', 'field'))
+                group, ident, field = note['collection'], _id(note['id']), note['field']
+                if not isinstance(group, str) or group not in SPECS or not isinstance(field, str):
+                    raise ReportError('Invalid Clips omission')
+                kind = _fields(SPECS[group][1]).get(field, '')
+                if not (kind.startswith('@') or kind.startswith('[]@')):
+                    raise ReportError('Invalid omitted field')
+                record = next((r for r in s['advanced_clip'].get(group) or [] if r['id'] == ident), None)
+                key = (group, ident, field)
+                if record is None or field in record or key in seen or s['clip_recovery'][group] != 'partial':
+                    raise ReportError('Invalid Clips omission')
+                seen.add(key)
         teams, players, events = {}, {}, {}
         for team in _list(s.get('teams', []), 100):
             _obj(team, ('id', 'name'))
@@ -165,7 +195,12 @@ def semantic_dto(report):
         indexes['sections'][section['id']] = section
         for key in ('teams', 'players', 'events', 'findings', 'attributes'):
             indexes[key].update((item['id'], item) for item in section.get(key, []))
-    return {'report': report, 'by_id': indexes}
+    dto = {'report': report, 'by_id': indexes}
+    from .clip_contract import visualization_availability
+    available = {s['id']: visualization_availability(s['advanced_clip'], s.get('duration_s'))
+                 for s in report['sections'] if 'advanced_clip' in s}
+    if available: dto['clip_visualizations'] = available
+    return dto
 
 
 def report_prompt(kind, context, instruction=''):
@@ -225,6 +260,11 @@ def import_text(text, kind, *, section_id='section-1', duration_s=None, partial=
         data = json.loads(text, object_pairs_hook=unique_keys, parse_constant=lambda _: (_ for _ in ()).throw(ReportError('Invalid number')))
     except (json.JSONDecodeError, RecursionError):
         data = None
+    from .clip_contract import CONTRACT, validate_clip
+    if isinstance(data, dict) and data.get('contract') == CONTRACT:
+        if kind != 'clip': raise ReportError('Advanced data requires Clips')
+        section['advanced_clip'] = validate_clip(data, duration_s)
+        return validate_report({'version': VERSION, 'sections': [section]})
     if isinstance(data, dict) and ('version' in data or 'sections' in data):
         report = validate_report(data)
         if len(report['sections']) != 1:
@@ -354,11 +394,43 @@ def ingest_generated_result(result, kind, *, section_id='section-1', duration_s=
 
     Other JSON, prose and truncated material remain verbatim, without legacy promotion.
     """
+    if not isinstance(result.text, str) or len(result.text) > MAX_TEXT:
+        raise ReportError('Invalid input size')
     try:
         parsed = json.loads(result.text)
     except (ValueError, RecursionError, TypeError):
         parsed = None
-    if isinstance(parsed, dict) and ('version' in parsed or 'sections' in parsed):
+    from .clip_contract import CONTRACT, validate_clip
+    if kind == 'clip' and isinstance(parsed, dict) and parsed.get('contract') == CONTRACT:
+        def pairs(items):
+            obj = {}
+            for key, value in items:
+                if key in obj: raise ReportError('Duplicate JSON key')
+                obj[key] = value
+            return obj
+        parsed = json.loads(result.text, object_pairs_hook=pairs,
+                            parse_constant=lambda _: (_ for _ in ()).throw(ReportError('Invalid number')))
+        advanced = validate_clip(parsed, duration_s)
+        section = {'id': section_id, 'kind': kind, 'source_text': result.text,
+                   'partial': result.partial or result.finish_reason != 'STOP', 'advanced_clip': advanced}
+        if duration_s is not None: section['duration_s'] = duration_s
+        if context: section['context'] = context
+        return validate_report({'version': VERSION, 'sections': [section]})
+    if kind == 'clip' and result.partial and result.finish_reason == 'MAX_TOKENS' and parsed is None:
+        from .clip_recovery import recover_clip_prefix
+        try:
+            recovered = recover_clip_prefix(result.text, duration_s)
+        except (ReportError, RecursionError, ValueError):
+            recovered = None
+        if recovered:
+            advanced, states, omissions = recovered
+            section = {'id': section_id, 'kind': kind, 'source_text': result.text,
+                       'partial': True, 'advanced_clip': advanced, 'clip_recovery': states}
+            if omissions: section['clip_recovery_omissions'] = omissions
+            if duration_s is not None: section['duration_s'] = duration_s
+            if context: section['context'] = context
+            return validate_report({'version': VERSION, 'sections': [section]})
+    if isinstance(parsed, dict) and ('version' in parsed or 'sections' in parsed) and 'contract' not in parsed:
         return ingest_result(result, kind, section_id=section_id, duration_s=duration_s, context=context)
     section = {'id': section_id, 'kind': kind, 'source_text': result.text,
                'partial': result.partial or result.finish_reason != 'STOP'}

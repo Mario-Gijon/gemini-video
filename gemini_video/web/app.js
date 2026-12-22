@@ -45,7 +45,7 @@ function inline(parent, text) {
   }
   parent.append(document.createTextNode(text.slice(end)));
 }
-function renderMarkdown(text) {
+function renderMarkdown(text, target = byId('output')) {
   const fragment = document.createDocumentFragment();
   const lines = text.split('\n');
   let code = null, list = null, listType = '';
@@ -96,7 +96,7 @@ function renderMarkdown(text) {
     inline(node, heading ? heading[2] : quote ? quote[1] : line);
     fragment.append(node);
   }
-  byId('output').replaceChildren(fragment);
+  target.replaceChildren(fragment);
 }
 function options() {
   const caps = modelCapabilities();
@@ -333,6 +333,40 @@ function reportCard(title, subtitle) {
   card.append(header); return card;
 }
 function renderReport(section, root, state, kind) {
+  if (kind === 'clip' && section.advanced_clip) {
+    const data = section.advanced_clip;
+    const panel = el('div', 'report-content');
+    const overview = reportCard('Lectura táctica', section.partial ? 'PARCIAL' : 'INFORME');
+    const prose = el('div', 'report-prose');
+    if (data.report_markdown) renderMarkdown(data.report_markdown, prose);
+    else prose.textContent = 'Sin narrativa disponible.';
+    overview.append(prose);
+    if (state.provenance) overview.append(el('p', 'chart-note', state.provenance));
+    if (data.metadata?.coverage) overview.append(el('p', 'chart-note', data.metadata.coverage));
+    if (data.limitations?.length) overview.append(el('p', 'limitations', data.limitations.join(' · ')));
+    if (section.clip_recovery) {
+      const recovery = el('details');
+      recovery.append(el('summary', '', 'Recuperación parcial'));
+      for (const note of section.clip_recovery_omissions || []) {
+        recovery.append(el('p', 'chart-note', note.collection + ' · ' + note.id + ' · ' + note.field + ' omitido por referencia no disponible.'));
+      }
+      recovery.append(el('p', 'chart-note', 'La respuesta original conserva el contenido recibido.'));
+      overview.append(recovery);
+    }
+    if (data.custom_answer_markdown) {
+      const answer = reportCard('Respuesta al foco');
+      const content = el('div', 'report-prose'); renderMarkdown(data.custom_answer_markdown, content);
+      answer.append(content); panel.append(answer);
+    }
+    panel.prepend(overview);
+    const evidence = reportCard('Evidencias');
+    for (const item of data.evidence || []) {
+      evidence.append(el('p', 'report-prose', stamp(item.start_s) + '–' + stamp(item.end_s) + ' · ' + item.basis + ' · ' + item.observation));
+    }
+    if (data.evidence?.length) panel.append(evidence);
+    const raw = el('details'); raw.append(el('summary', '', 'Respuesta original'), el('pre', 'report-prose', section.source_text));
+    overview.append(raw); root.append(panel); return;
+  }
   const teams = new Map((section.teams || []).map(x => [x.id, x]));
   const players = new Map((section.players || []).map(x => [x.id, x]));
   const events = new Map((section.events || []).map(x => [x.id, x]));
