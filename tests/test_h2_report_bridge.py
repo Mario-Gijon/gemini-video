@@ -12,7 +12,7 @@ class ReportBridgeTests(unittest.TestCase):
         bridge = Bridge(demo=True)
         for kind in ('clip', 'partidos', 'jugador'):
             dto = bridge.report_fixture(kind)
-            self.assertEqual(semantic_dto(dto['report']), {k: dto[k] for k in ('report', 'by_id')})
+            self.assertEqual(semantic_dto(dto['report']), {k:v for k,v in dto.items() if k != 'document_id'})
             dto['report']['sections'].clear()
             self.assertTrue(bridge.report_fixture(kind)['report']['sections'])
         self.assertIsNone(bridge.report_fixture('../clip'))

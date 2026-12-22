@@ -181,13 +181,14 @@ def make_server():
             if not self.safe_request(post=True):
                 return self.reply(403)
             if self.path not in ('/api/state', '/api/select', '/api/remove-video', '/api/analyze', '/api/export', '/api/profile',
-                                 '/api/models', '/api/model', '/api/clip-fixture', '/api/report-fixture', '/api/player-card', '/api/mock-archive', '/api/validate-archive', '/api/import-report'):
+                                 '/api/models', '/api/model', '/api/clip-fixture', '/api/report-fixture', '/api/player-card', '/api/mock-archive', '/api/validate-archive', '/api/import-report', '/api/clip-export'):
                 return self.reply(404)
             try:
                 if self.headers.get_all('Content-Length') is None or len(self.headers.get_all('Content-Length')) != 1 or self.headers.get('Transfer-Encoding'):
                     raise ValueError()
                 length = int(self.headers['Content-Length'])
-                if length < 0 or length > (MAX_ARCHIVE_BODY if self.path in ('/api/mock-archive', '/api/validate-archive', '/api/import-report') else MAX_BODY) or self.headers.get('Content-Type') != 'application/json':
+                limit = 50_000_000 if self.path == '/api/clip-export' else MAX_ARCHIVE_BODY if self.path in ('/api/mock-archive', '/api/validate-archive', '/api/import-report') else MAX_BODY
+                if length < 0 or length > limit or self.headers.get('Content-Type') != 'application/json':
                     raise ValueError()
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
@@ -226,6 +227,35 @@ def make_server():
                         document = {'format':'gemini-video-document', 'version':1, 'current':{'origin':'generated','report':envelope['report'],'result':envelope},'attempts':[]}
                     else: document = envelope
                     result = {'document': document, 'dto': semantic_dto(document['current']['report'])}
+                elif self.path == '/api/clip-export' and set(payload) == {'document', 'choices', 'chart', 'pdfCharts'}:
+                    import base64
+                    import time
+                    from .archive import validate_document
+                    from .clip_export import ClipExport, validate_charts
+                    from .report import semantic_dto
+                    doc = validate_document(payload['document'])
+                    section = doc['current']['report']['sections'][0]
+                    if section['kind'] != 'clip': raise ValueError()
+                    choices = payload['choices']
+                    allowed = {'pdf','report','extra','png','svg','json'}
+                    if (not isinstance(choices, list) or not choices or any(c not in allowed for c in choices)
+                            or len(set(choices)) != len(choices)): raise ValueError()
+                    dto = semantic_dto(doc['current']['report'])
+                    available = {k for k,v in dto.get('clip_visualizations', {}).get(section['id'], {}).items() if v}
+                    charts = validate_charts([payload['chart']] if payload['chart'] else [], available)
+                    pdf_charts = validate_charts(payload['pdfCharts'], available)
+                    if (('png' in choices or 'svg' in choices) and not charts
+                            or 'pdf' in choices and available and not pdf_charts): raise ValueError()
+                    with tempfile.TemporaryDirectory(prefix='gv-demo-export-') as tmp:
+                        suffix = '.zip' if len(choices) > 1 else {'pdf':'.pdf','report':'.md','extra':'.md','png':'.png','svg':'.svg','json':'.json'}[choices[0]]
+                        path = Path(tmp)/('clips-sinteticos' + suffix)
+                        job = ClipExport()
+                        job.start(path, doc, choices, charts, pdf_charts, None)
+                        deadline = time.monotonic() + 60
+                        while job.state()['busy'] and time.monotonic() < deadline: time.sleep(.05)
+                        if job.state()['busy']: job.cancel()
+                        if not path.is_file() or path.stat().st_size > 32_000_000: raise ValueError()
+                        result = {'name':path.name, 'data':base64.b64encode(path.read_bytes()).decode('ascii')}
                 elif self.path == '/api/import-report' and set(payload) == {'kind', 'data'}:
                     from .report import import_text, semantic_dto
                     result = semantic_dto(import_text(payload['data'], payload['kind']))

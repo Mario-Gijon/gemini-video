@@ -1,5 +1,6 @@
 """Selected local MP4 input and non-overwriting, re-encoded local excerpts."""
 import json
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -7,8 +8,29 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 
 MAX_DURATION = 86400
+MAX_HASH_BYTES = 64 * 1024**3
+
+
+def source_digest(fd, *, cancelled=lambda: False, timeout=300):
+    """Hash the selected descriptor in bounded blocks, checking for concurrent changes."""
+    def signature():
+        s = os.fstat(fd)
+        if not stat.S_ISREG(s.st_mode) or not 0 < s.st_size <= MAX_HASH_BYTES:
+            raise ValueError('Invalid source size')
+        return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+    before = signature()
+    digest, offset, deadline = hashlib.sha256(), 0, time.monotonic() + timeout
+    while offset < before[2]:
+        if cancelled() or time.monotonic() > deadline:
+            raise ValueError('Source verification cancelled or timed out')
+        chunk = os.pread(fd, min(1024 * 1024, before[2] - offset), offset)
+        if not chunk: raise ValueError('Source changed')
+        digest.update(chunk); offset += len(chunk)
+    if signature() != before: raise ValueError('Source changed')
+    return {'algorithm': 'sha256', 'sha256': digest.hexdigest(), 'size': offset, 'basis': 'captured'}
 
 
 def valid_range(start, end, duration):

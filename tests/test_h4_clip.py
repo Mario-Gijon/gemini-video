@@ -36,8 +36,12 @@ class ClipTests(unittest.TestCase):
         bridge.profile_action('select', ident)
         options = {'model':'gemini-helium','mode':'AGENTIC','thinking':'HIGH','resolution':'HIGH','fps':None}
         with tempfile.TemporaryFile() as video:
+            video.write(b'synthetic video fixture'); video.flush()
             bridge._media.fd = os.dup(video.fileno())
             bridge._media.name, bridge._media.duration, bridge._media_section = 'sintetico.mp4', 180, 'clip'
+            from gemini_video.local_media import source_digest
+            bridge._clip_source = source_digest(bridge._media.fd)
+            bridge._clip_selection = 'synthetic-selection'
             for reason in ('STOP', 'MAX_TOKENS', 'ERROR'):
                 outcome[0] = reason; gate.clear()
                 self.assertTrue(bridge.analyze_clip('contexto', 'foco', options))

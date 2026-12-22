@@ -33,7 +33,7 @@ const ClipVisuals = (() => {
     V13:'Agrupaciones declaradas sobre una instantánea coincidente. La etiqueta identifica la estructura y su fase cuando se conocen.',
     V14:'Acción declarada y alternativa hipotética para el evento indicado.',
     V15:'Relación interpretativa entre eventos. No demuestra causalidad.',
-    V16:'Intervalos y observaciones de evidencia. Selecciona un intervalo para navegar o preparar un recorte.',
+    V16:'Intervalos y observaciones de evidencia. Selecciona un intervalo para navegar al vídeo.',
     V17:'Recuento de eventos observados en la muestra. La cobertura depende de lo comunicado.',
     V18:'Intervalos de posesión declarados. Los huecos y equipos desconocidos permanecen sin asignar.'
   };
@@ -529,7 +529,10 @@ const ClipVisuals = (() => {
     const body=html('div','tac-body');shell.append(body);
     const rootGroup=k=>groups.findIndex(g=>g[1].includes(k));
     let group=rootGroup(key);
-    function save() {Object.assign(saved,{key,filter:{team:filter.team,player:filter.player,from:filter.from,to:filter.to},selected});}
+    function save() {
+      Object.assign(saved,{key,filter:{team:filter.team,player:filter.player,from:filter.from,to:filter.to},selected});
+      if(shell.isConnected) shell.dispatchEvent(new CustomEvent('clip-chart-change',{bubbles:true}));
+    }
     function stop() {playing=false;if(animation!==null)clearTimeout(animation);animation=null;}
     function navDraw() {
       nav.replaceChildren();tabs.replaceChildren();
@@ -707,13 +710,6 @@ const ClipVisuals = (() => {
           const actions=html('div','tac-actions');
           const jump=button('Ir a '+time(selectedRecord.time),'tac-quiet',()=>seek(selectedRecord.time));
           jump.disabled=!canSeek(selectedRecord.time);actions.append(jump);
-          if(key==='V16') {
-            const cut=button('Seleccionar recorte','tac-quiet',()=>{
-              if(canSeek(selectedRecord.time)&&selectedRecord.end>selectedRecord.time)
-                options.cut?.(selectedRecord.time,selectedRecord.end);
-            });
-            cut.disabled=!canSeek(selectedRecord.time)||!options.canCut?.(selectedRecord.end);actions.append(cut);
-          }
           if(key==='V14') info.append(html('p','tac-hypothesis','La alternativa es hipotética.'));
           if(key==='V15') {
             info.append(html('p','tac-hypothesis','La relación requiere interpretación.'));
@@ -781,7 +777,14 @@ const ClipVisuals = (() => {
     shell.clipChartExport=()=>serializeSVG(currentSVG);
     navDraw();drawBody();
     host.dispatchEvent(new CustomEvent('clip-chart-ready',{bubbles:true,detail:{getId:()=>key,getSVG:()=>shell.clipChartExport()}}));
-    return {sync(t){lastTime=t;if(shell.isConnected)shell._tacSync?.(t);},dispose(){
+    return {available:available.map(id=>({id,name:names[id]})), snapshot(){
+      const svg=shell.clipChartExport();
+      if(!svg) return null;
+      const note=['Vista '+key,filter.team&&'Equipo '+filter.team,filter.player&&'Jugador '+filter.player,
+        'Intervalo '+filter.from+'–'+filter.to+' s',selected&&'Registro '+selected,
+        'Página '+(page+1),'Tipos '+(categoryPage+1)].filter(Boolean).join(' · ');
+      return {id:key,svg,note:note.slice(0,500)};
+    },sync(t){lastTime=t;if(shell.isConnected)shell._tacSync?.(t);},dispose(){
       stop();narrowQuery.removeEventListener('change',resizeFilters);
       if(dialog){dialog.close();dialog.remove();dialog=null;}shell.remove();
     }};

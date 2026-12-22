@@ -11,7 +11,7 @@ import stat
 from .credentials import ProfileCredential, CredentialError, CredentialEmptyError, CredentialFormatError, StorageError, CredentialStore
 from .profiles import ProfileStore, MemoryProfiles
 from .export import ExportError, save_result, metadata
-from .archive import save_archive, open_archive, validate_document
+from .archive import save_archive, open_archive, validate_document, same_source
 from datetime import datetime, timezone
 from .options import MODEL, FLASH, Options, capabilities, effective_options
 from .catalog import CatalogError, Entry, catalog_message, list_models, filter_models
@@ -19,7 +19,7 @@ from .session import Session, demo_run, live_run
 from .ui_text import ERRORS, format_metrics
 from .report import import_text, ingest_generated_result, semantic_dto, ReportError, MAX_TEXT
 from .report_fixtures import fixture
-from .local_media import LocalMedia
+from .local_media import LocalMedia, source_digest
 
 VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpeg", ".mpg", ".wmv", ".flv", ".3gp"}
 
@@ -83,6 +83,12 @@ class Bridge:
         self._clip_selection = None
         self._clip_token = None
         self._clip_active = False
+        self._clip_source = None
+        self._clip_invalid = False
+        self._clip_document = None
+        self._document_credentials = {}
+        from .clip_export import ClipExport
+        self._clip_export = ClipExport()
         self._result = None
         self._report_request = None
         self._clip_result = None
@@ -292,7 +298,7 @@ class Bridge:
                         selection = request.get('selection')
                         self._clip_result['selection'] = selection
                         if selection and selection == self._clip_selection:
-                            self._media_verified = True
+                            self._media_verified = same_source(request.get('source_identity'), self._clip_source)
                 except (ReportError, ValueError, TypeError):
                     self._clip_result = {'error': 'La respuesta no cumple el contrato del informe.', 'raw': result.text, 'finish_reason': result.finish_reason, 'project': result.project_label, 'model': result.options.model, 'filename': request['filename'], 'metrics': format_metrics(result), 'cleanup_failed': result.cleanup_failed}
             if not error:
@@ -303,6 +309,8 @@ class Bridge:
                     envelope = {'format': 'gemini-video-result', 'version': 1, 'report': report,
                                 'focus': request['focus'], 'provenance': {'created_at': request['created_at'], 'source_basename': request['filename'],
                                                'source_mtime': request['source_mtime'], 'half': request['half'], 'identity': request['identity'], 'metadata': metadata(result)}}
+                    if request['kind'] == 'clip' and request.get('source_identity'):
+                        envelope['provenance']['source_identity'] = request['source_identity']
                     attempts = self._saved_attempts.setdefault(request['kind'], [])
                     attempts.append((envelope, request['credential']))
                     self._clip_result['attempt_index'] = len(attempts) - 1
@@ -313,8 +321,14 @@ class Bridge:
                     attempt = {'result': None, 'error': self._clip_result['error'], 'request': {k: request[k] for k in ('project', 'model', 'created_at', 'half', 'identity', 'options')} | {'source_basename': request['filename']}, 'focus': request['focus']}
                 else:
                     attempt = {'result': envelope, 'error': self._clip_result.get('error'), 'request': None, 'focus': request['focus']}
-                    if self._clip_result.get('dto'):
-                        self._clip_result['document_id'] = self._register_document(request['kind'], {'origin': 'generated', 'report': envelope['report'], 'result': envelope})
+                    if self._clip_result.get('dto') or request['kind'] == 'clip':
+                        token = self._register_document(request['kind'], {'origin': 'generated', 'report': envelope['report'], 'result': envelope})
+                        self._clip_result['document_id'] = token
+                        if request['kind'] == 'clip':
+                            self._clip_document = token
+                            self._document_credentials[token] = request['credential']
+                            if not self._clip_result.get('dto'):
+                                self._clip_result['dto'] = semantic_dto(envelope['report'])
                 records = self._document_attempts.setdefault(request['kind'], [])
                 records.append((attempt, request['credential']))
                 self._clip_result['document_attempt_index'] = len(records) - 1
@@ -418,8 +432,13 @@ class Bridge:
             state['verified'] = self._media_verified
             if kind == 'clip':
                 state['selection'] = self._clip_selection
+                expected = self._clip_expected()
+                state['association'] = ('verified' if state['verified'] else
+                                        'mismatch' if expected and self._clip_source and not same_source(expected, self._clip_source)
+                                        else 'unknown')
+                state['association_basis'] = expected['basis'] if expected else None
                 state['preview_url'] = None
-                state['source_changed'] = not self._media.unchanged()
+                state['source_changed'] = self._clip_invalid or not self._media.unchanged()
                 if state['source_changed']:
                     state['status'] = 'El archivo cambió. Selecciónalo de nuevo.'
                     state['verified'] = self._media_verified = False
@@ -443,12 +462,21 @@ class Bridge:
             if self._clip_transport:
                 self._clip_transport.revoke()
             self._clip_selection = self._clip_token = None
+            self._clip_source = None
+            self._clip_invalid = False
             self._media_section = kind
             self._media_verified = False
             if kind == 'clip':
+                try:
+                    self._clip_source = source_digest(self._media.fd)
+                except (ValueError, OSError):
+                    if self._clip_transport: self._clip_transport.revoke()
+                    self._media.clear(); self._media_section = None
+                    raise ValueError('Cannot identify source') from None
                 if self._clip_transport:
                     self._clip_token = self._clip_transport.select(self._media)
                 self._clip_selection = secrets.token_urlsafe(18)
+                self._media_verified = same_source(self._clip_expected(), self._clip_source)
             return self.media_state(kind)
 
     def _native_clip_drop(self, path):
@@ -473,6 +501,8 @@ class Bridge:
                 if self._clip_transport:
                     self._clip_transport.revoke()
                 self._clip_selection = self._clip_token = None
+                self._clip_source = None
+                self._clip_invalid = False
                 self._media.clear()
                 self._media_section = None
                 self._media_verified = False
@@ -486,6 +516,8 @@ class Bridge:
             if self._clip_transport:
                 self._clip_transport.revoke()
             self._clip_selection = self._clip_token = None
+            self._clip_source = None
+            self._clip_invalid = False
             self._media.clear()
             self._media_section = None
             self._media_verified = False
@@ -510,11 +542,127 @@ class Bridge:
         finally:
             self._end_dialog()
 
+    def _clip_expected(self):
+        entry = self._documents.get(self._clip_document)
+        if not entry or entry[0] != 'clip': return None
+        current = entry[1]['current']
+        return (current.get('result') or {}).get('provenance', {}).get('source_identity') or current.get('source_identity')
+
+    def _check_clip_source(self, fd=None, *, require_association=False, match_document=True):
+        try:
+            if not self._clip_source or self._clip_invalid: return False
+            if not self._media.unchanged():
+                self._clip_invalid = True
+                return False
+            actual = source_digest(self._media.fd if fd is None else fd)
+            if not same_source(actual, self._clip_source):
+                self._clip_invalid = True
+                return False
+            expected = self._clip_expected() if match_document else None
+            return (same_source(actual, self._clip_source)
+                    and (not require_association or self._media_verified)
+                    and (not expected or same_source(actual, expected)))
+        except (ValueError, OSError):
+            self._clip_invalid = True
+            return False
+
+    def activate_clip_document(self, document_id):
+        """Associate only the backend-owned document selected by the user."""
+        with self._lock:
+            entry = self._documents.get(document_id) if isinstance(document_id, str) else None
+            if not entry or entry[0] != 'clip': return False
+            self._clip_document = document_id
+            self._media_verified = bool(self._clip_expected() and self._check_clip_source())
+            self._media.stop_player()
+            return True
+
+    def verify_clip_source(self, selection):
+        """Rehash immediately before an evidence seek."""
+        with self._lock:
+            ok = (self._media_section == 'clip' and selection == self._clip_selection
+                  and self._check_clip_source(require_association=True))
+            if not ok: self._media_verified = False
+            return bool(ok)
+
+    def clip_export_state(self):
+        return self._clip_export.state()
+
+    def cancel_clip_export(self):
+        return self._clip_export.cancel()
+
+    def export_clip(self, document_id, choices, current_chart, pdf_charts, selection=None):
+        """Export a backend-owned report through a native save dialog."""
+        from .clip_export import FORMATS, validate_charts, report_texts
+        if not self._begin_dialog(): return {'error': 'No se puede exportar ahora.'}
+        try:
+            with self._lock:
+                entry = self._documents.get(document_id) if isinstance(document_id, str) else None
+                if (not entry or entry[0] != 'clip' or document_id != self._clip_document or self._clip_export.busy
+                        or not isinstance(choices, list) or not choices or len(choices) > len(FORMATS)
+                        or any(not isinstance(c, str) or c not in FORMATS for c in choices)
+                        or len(set(choices)) != len(choices)):
+                    raise ValueError()
+                document = entry[1]
+                section = document['current']['report']['sections'][0]
+                dto = semantic_dto(document['current']['report'])
+                available = {k for k,v in dto.get('clip_visualizations', {}).get(section['id'], {}).items() if v}
+                charts = validate_charts([current_chart] if current_chart else [], available)
+                pdf_charts = validate_charts(pdf_charts, available)
+                if ('png' in choices or 'svg' in choices) and not charts: raise ValueError()
+                if 'pdf' in choices and available and not pdf_charts: raise ValueError()
+                report, extra = report_texts(section)
+                if 'extra' in choices and not extra: raise ValueError()
+                duration = self._media.state()['duration']
+                source = None
+                if 'original' in choices:
+                    if selection != self._clip_selection or not self._check_clip_source(require_association=True):
+                        return {'error': 'Verifica el vídeo correspondiente al informe.'}
+                    source = {'fd': self._media.fd, 'identity': dict(self._clip_source),
+                              'suffix': {'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/x-m4v': '.m4v'}[self._media.mime_type]}
+                credentials = [self._document_credentials.get(document_id)]
+                if self._selected: credentials.append(self._credential(self._selected))
+                class Credentials:
+                    def redact(self, text):
+                        for c in credentials:
+                            if c: text = c.redact(text)
+                        return text
+                from .archive import encode_archive
+                encode_archive(document, Credentials())
+                count = len(choices)
+                extension = ('.zip' if count > 1 else
+                             {'pdf':'.pdf','report':'.md','extra':'.md','png':'.png','svg':'.svg',
+                              'original':source['suffix'] if source else '.mp4','json':'.json'}[choices[0]])
+            import webview
+            selected = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename='clips' + extension)
+            if not selected: return {'cancelled': True}
+            if len(selected) != 1: raise ValueError()
+            path = Path(selected[0])
+            if not path.suffix: path = path.with_suffix(extension)
+            if path.suffix.lower() != extension: raise ValueError()
+            with self._lock:
+                if source and (selection != self._clip_selection or not self._check_clip_source(require_association=True)):
+                    return {'error': 'El vídeo cambió. Verifícalo de nuevo.'}
+                if source: source['fd'] = self._media.fd
+                started = self._clip_export.start(path, document, choices, charts, pdf_charts, source, Credentials())
+            return {'started': True} if started else {'error': 'Ya hay una exportación en curso.'}
+        except Exception:
+            return {'error': 'No se pudo preparar la exportación. Comprueba la selección y el destino.'}
+        finally:
+            self._end_dialog()
+
     def verify_media(self, kind, verified, selection=None):
         with self._lock:
             if (kind != self._media_section or type(verified) is not bool
                     or kind == 'clip' and selection is not None and selection != self._clip_selection):
                 return False
+            if kind == 'clip' and verified:
+                if not self._check_clip_source(): return False
+                if self._clip_document and not self._clip_expected():
+                    # Preserve the unknown original association and record this assertion separately.
+                    current = self._documents[self._clip_document][1]['current']
+                    current['source_identity'] = dict(self._clip_source, basis='user_confirmed')
+                elif self._clip_expected() and not same_source(self._clip_expected(), self._clip_source):
+                    return False
             self._media_verified = verified
             return True
 
@@ -522,6 +670,9 @@ class Bridge:
         with self._lock:
             if (self._dialog or kind != self._media_section or type(event) is not bool
                     or event and not self._media_verified):
+                return False
+            if kind == 'clip' and event and not self._check_clip_source(require_association=True):
+                self._media_verified = False
                 return False
             return self._media.play(seconds)
 
@@ -532,17 +683,15 @@ class Bridge:
         return True
 
     def trim_media(self, kind, start, end):
-        if kind != self._media_section or not self._begin_dialog():
-            return {'error': 'Selecciona primero el vídeo de esta sección.'}
+        if kind not in ('partidos', 'jugador') or kind != self._media_section or not self._begin_dialog():
+            return {'error': 'Esta sección no permite recortes.'}
         try:
             from .local_media import valid_range
-            media = self._media.state()
-            if not valid_range(start, end, media['duration']):
+            if not valid_range(start, end, self._media.state()['duration']):
                 return {'error': 'Revisa el inicio y el fin en segundos del archivo.'}
             import webview
             selected = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename='recorte.mp4')
-            if not selected:
-                return {'cancelled': True}
+            if not selected: return {'cancelled': True}
             if len(selected) != 1 or not self._media.start(selected[0], start, end):
                 return {'error': 'Elige un destino MP4 válido.'}
             return {'started': True}
@@ -552,8 +701,8 @@ class Bridge:
             self._end_dialog()
 
     def compile_media(self, kind, ranges):
-        if kind != self._media_section or not self._begin_dialog():
-            return {'error': 'Selecciona primero el vídeo de esta sección.'}
+        if kind not in ('partidos', 'jugador') or kind != self._media_section or not self._begin_dialog():
+            return {'error': 'Esta sección no permite compilaciones.'}
         try:
             from .local_media import valid_compilation
             if not valid_compilation(ranges, self._media.state()['duration']):
@@ -570,7 +719,7 @@ class Bridge:
             self._end_dialog()
 
     def cancel_trim(self, kind):
-        return kind == self._media_section and self._media.cancel()
+        return kind in ('partidos', 'jugador') and kind == self._media_section and self._media.cancel()
 
     def _register_document(self, kind, current, attempts=()):
         doc = validate_document({'format': 'gemini-video-document', 'version': 1, 'current': current, 'attempts': list(attempts)})
@@ -581,7 +730,11 @@ class Bridge:
 
     def report_fixture(self, kind):
         try:
-            dto = fixture(kind)
+            if kind == 'clip':
+                from .clip_fixtures import advanced_clip_dto
+                dto = advanced_clip_dto()
+            else:
+                dto = fixture(kind)
             dto['document_id'] = self._register_document(kind, {'origin': 'example', 'report': dto['report'], 'result': None})
             return dto
         except (ValueError, ReportError):
@@ -758,14 +911,21 @@ class Bridge:
                 credential = self._credential(profile['id'])
                 if not self._check_identity(profile['id'], credential):
                     return False
+                if kind == 'clip' and not self._check_clip_source(match_document=False):
+                    return False
                 source = self._media.duplicate_for_upload()
             except (ValueError, TypeError, KeyError, StopIteration, CredentialError, OSError):
                 return False
-            dispatch = self._dispatch or (demo_run if self._demo else
+            dispatch = self._dispatch or (self._demo_dispatch if self._demo else
                 lambda path, prompt, options, progress: live_run(path, prompt, options, progress, credential=credential))
+            source_identity = dict(self._clip_source) if kind == 'clip' else None
             def run(path, prompt, opts, progress):
                 try:
-                    return dispatch(path, prompt, opts, progress)
+                    result = dispatch(path, prompt, opts, progress)
+                    if source_identity and not same_source(source_digest(source.fd), source_identity):
+                        from .worker import WorkerError
+                        raise WorkerError('worker_failed')
+                    return result
                 finally:
                     source.close()
             label = credential.redact(profile['name']) if credential else profile['name']
@@ -774,6 +934,7 @@ class Bridge:
             except (OSError, OverflowError, ValueError):
                 source_mtime = None
             self._report_request = {'kind': kind, 'duration': media['duration'], 'context': context, 'filename': media['filename'], 'project': label, 'model': options.model, 'half': half, 'identity': dict(identity) if kind == 'jugador' else None, 'created_at': datetime.now(timezone.utc).isoformat(), 'source_mtime': source_mtime, 'credential': credential, 'options': effective_options(options, 'video'), 'focus': original_instruction, 'selection': self._clip_selection if kind == 'clip' else None}
+            if source_identity: self._report_request['source_identity'] = source_identity
             self._clip_result = None
             self._report_results.pop(kind, None)
             self._phase, self._status = 'starting', 'Iniciando análisis de clip…'

@@ -115,16 +115,17 @@ with patch('gemini_video.session.make_sdk_client', side_effect=AssertionError('S
                     with page.expect_file_chooser() as picker:
                         page.get_by_text('Abrir análisis guardado', exact=True).click()
                     picker.value.set_files(str(archive))
-                    wait(page, "!!reportState.clips.dto && !reportState.clips.verified")
-                    page.locator('.clip-verify input').check()
-                    wait(page, 'reportState.clips.verified')
+                    wait(page, "reportState.clips.provenance.includes('Archivo abierto') && reportState.clips.verified")
                     assert len(dispatches) == 1
-                # A browser drop changes only the synthetic filename and invalidates evidence.
+                # Different content cannot be confirmed against a captured source.
                 page.evaluate("""(()=>{const d=new DataTransfer();d.items.add(new File(['x'],'segundo.mov',{type:'video/quicktime'}));
                     document.querySelector('#clip-drop').dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:d}));})()""")
                 wait(page, "document.querySelector('.clip-file-info .filename').textContent.includes('segundo.mov')")
                 assert page.locator('.clip-jump').first.is_disabled()
-                page.locator('.clip-verify input').check()
+                wait(page, "reportState.clips.association==='mismatch'")
+                assert page.locator('.clip-verify input').count() == 0
+                page.evaluate("""(()=>{const d=new DataTransfer();d.items.add(new File(['fixture metadata only'],'renombrado.mp4',{type:'video/mp4'}));
+                    document.querySelector('#clip-drop').dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:d}));})()""")
                 wait(page, 'reportState.clips.verified')
                 page.locator('.clip-file-info button').last.click()
                 wait(page, "!document.querySelector('.clip-video').hasAttribute('src')")

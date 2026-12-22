@@ -104,8 +104,8 @@ with patch('gemini_video.session.make_sdk_client',side_effect=AssertionError('SD
             assert page.evaluate(select_chart('V16'))
             page.get_by_role('button',name='Ir a 0:02').click()
             wait(page, "Math.abs(document.querySelector('.clip-video').currentTime-2)<.05")
-            page.get_by_role('button',name='Seleccionar recorte').click()
-            wait(page, "document.querySelector('[data-clip-start]').value==='2' && document.querySelector('[data-clip-end]').value==='3'")
+            assert page.locator('.tac-actions button').count()==1
+            assert page.locator('.clip-tools, [data-clip-start], [data-clip-end]').count()==0
             page.get_by_role('button',name='Ampliar').click()
             assert page.locator('dialog.tac-dialog').is_visible()
             page.keyboard.press('Escape')
@@ -127,8 +127,7 @@ with patch('gemini_video.session.make_sdk_client',side_effect=AssertionError('SD
             assert page.evaluate(select_chart('V16'))
             page.get_by_role('button',name='Ir a 0:02.375').click()
             wait(page, "Math.abs(document.querySelector('.clip-video').currentTime-2.375)<.03")
-            page.get_by_role('button',name='Seleccionar recorte').click()
-            wait(page, "document.querySelector('[data-clip-start]').value==='2.375' && document.querySelector('[data-clip-end]').value==='3.125'")
+            assert page.locator('.tac-actions button').count()==1
             page.locator('.clip-verify input').uncheck()
             wait(page, ' !reportState.clips.verified')
             partial,sparse,hostile=fixtures()
@@ -154,6 +153,6 @@ with patch('gemini_video.session.make_sdk_client',side_effect=AssertionError('SD
             assert page.locator('#playground-view').is_visible()
             assert not errors and not external and len(dispatches)==1,(errors,external,dispatches)
             browser.close()
-        print('PASS Chromium 18 charts at 480/760/1180/1440, partial, safety, filters, seek, cut, expand, navigation')
+        print('PASS Chromium 18 charts at 480/760/1180/1440, partial, safety, filters, seek, no cut controls, expand, navigation')
     finally:
         server.shutdown();thread.join(timeout=3);server.server_close()

@@ -125,8 +125,7 @@ def checks(window,bridge):
             assert js(select_chart('V16'))
             js("document.querySelector('.tac-actions button').click(); true")
             wait(lambda:abs(js("document.querySelector('.clip-video').currentTime")-2)<.08)
-            js("document.querySelectorAll('.tac-actions button')[1].click(); true")
-            wait(lambda:js("document.querySelector('[data-clip-start]').value==='2'"))
+            assert js("document.querySelectorAll('.tac-actions button').length===1 && !document.querySelector('.clip-tools, [data-clip-start]')")
             js("document.querySelector('.tac-chart-head button').click(); true")
             assert js("!!document.querySelector('dialog.tac-dialog[open]')")
             js("document.querySelector('.tac-chart-head button').click(); true")
@@ -147,8 +146,7 @@ def checks(window,bridge):
             assert js(select_chart('V16'))
             js("document.querySelector('.tac-actions button').click(); true")
             wait(lambda:abs(js("document.querySelector('.clip-video').currentTime")-2.375)<.08)
-            js("document.querySelectorAll('.tac-actions button')[1].click(); true")
-            wait(lambda:js("document.querySelector('[data-clip-start]').value==='2.375' && document.querySelector('[data-clip-end]').value==='3.125'"))
+            assert js("document.querySelectorAll('.tac-actions button').length===1")
             js("document.querySelector('.clip-verify input').click(); true")
             wait(lambda:js("!reportState.clips.verified"))
             partial,sparse,hostile=fixtures()
@@ -170,7 +168,7 @@ def checks(window,bridge):
             js("showSection('playground'); true")
             assert js("!document.querySelector('#playground-view').hidden")
             assert len(calls)==1
-            print('PASS GTK WebKit 18 charts at 480/760/1180/1440, partial, safety, filters, fractional seek, cut, expand, navigation',flush=True)
+            print('PASS GTK WebKit 18 charts at 480/760/1180/1440, partial, safety, filters, fractional seek, no cut controls, expand, navigation',flush=True)
             ok.append(True)
     except Exception:traceback.print_exc()
     finally:

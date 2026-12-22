@@ -70,6 +70,8 @@ class PlaybackTest(unittest.TestCase):
     def test_selection_replaces_player_and_cancel_preserves_selection(self):
         bridge = Bridge(demo=True)
         bridge._media.close(); bridge._media = self.media; bridge._media_section = 'clip'
+        from gemini_video.local_media import source_digest
+        bridge._clip_source = source_digest(self.media.fd)
         bridge._media_verified = True
         window = mock.Mock()
         bridge._window = window
@@ -91,6 +93,8 @@ class PlaybackTest(unittest.TestCase):
     def test_event_requires_confirmation_and_section(self):
         bridge = Bridge(demo=True)
         bridge._media.close(); bridge._media = self.media; bridge._media_section = 'clip'
+        from gemini_video.local_media import source_digest
+        bridge._clip_source = source_digest(self.media.fd)
         with mock.patch.object(self.media, 'play', return_value=True) as play:
             self.assertFalse(bridge.play_media('clip', 1, True))
             self.assertTrue(bridge.play_media('clip', 1, False))

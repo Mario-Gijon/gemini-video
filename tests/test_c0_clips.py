@@ -251,6 +251,9 @@ class ClipDispatchTests(unittest.TestCase):
             f.write(b'synthetic'); f.flush()
             bridge._media.fd = os.dup(f.fileno())
             bridge._media.name, bridge._media.duration, bridge._media_section = 'synthetic.mp4', 12, 'clip'
+            from gemini_video.local_media import source_digest
+            bridge._clip_source = source_digest(bridge._media.fd)
+            bridge._clip_selection = 'synthetic-selection'
             self.assertEqual(calls, [])
             self.assertTrue(bridge.analyze_clip('contexto', 'foco', options))
             self.assertFalse(bridge.analyze_clip('contexto', 'foco', options))

@@ -20,6 +20,7 @@ BRIDGE_METHODS = frozenset({
     'report_fixture', 'choose_report', 'save_access', 'profile_action', 'analyze',
     'clip_result', 'report_result', 'analyze_clip', 'analyze_report', 'save_document',
     'save_attempt', 'open_saved_result', 'save_player_card', 'copy_result', 'save_result',
+    'activate_clip_document', 'verify_clip_source', 'export_clip', 'clip_export_state', 'cancel_clip_export',
     'pywebviewEventHandler', 'pywebviewMoveWindow', 'pywebviewAsyncCallback',
     '_pywebviewAlert',
 })
@@ -212,7 +213,7 @@ def create_window(*, demo=False, bridge=None):
 
         def closing():
             with bridge._lock:
-                if bridge._session.busy or bridge._dialog or bridge._media.state()["busy"]:
+                if bridge._session.busy or bridge._dialog or bridge._media.state()["busy"] or bridge._clip_export.busy:
                     return False
                 bridge._media.close()
                 server.close()
