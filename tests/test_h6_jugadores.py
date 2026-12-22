@@ -61,7 +61,7 @@ class PlayerTests(unittest.TestCase):
             self.assertFalse(bridge.analyze_report('jugador', '', '', OPTIONS, None, {**IDENTITY, 'name':'  '}))
             for reason in ('STOP', 'MAX_TOKENS', 'ERROR'):
                 outcome[0] = reason
-                self.assertTrue(bridge.analyze_report('jugador', '', '', OPTIONS, None, IDENTITY))
+                self.assertTrue(bridge.analyze_report('jugador', '', 'foco sintético', OPTIONS, None, IDENTITY))
                 deadline = time.monotonic() + 4
                 while bridge.report_result('jugador')['busy'] and time.monotonic() < deadline: time.sleep(.01)
                 result = bridge.report_result('jugador')['result']
@@ -70,5 +70,7 @@ class PlayerTests(unittest.TestCase):
                 elif reason == 'MAX_TOKENS': self.assertEqual(result['dto']['report']['sections'][0]['source_text'], '{partial')
                 else: self.assertFalse(result['dto']['report']['sections'][0]['partial'])
             self.assertEqual(len(calls), 3)
+            self.assertEqual(bridge._document_attempts['jugador'][0][0]['result']['focus'], 'foco sintético')
+            self.assertEqual(bridge._document_attempts['jugador'][2][0]['focus'], 'foco sintético')
             self.assertIn('absence of negative', report_prompt('jugador', ''))
             bridge._media.close()

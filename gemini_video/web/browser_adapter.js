@@ -1,4 +1,4 @@
-/* Explicitly loaded only by --browser-demo. File bytes never leave the browser. */
+/* Explicitly loaded only by --browser-demo. Only synthetic result files are accepted; validation uses the isolated loopback demo. */
 'use strict';
 (() => {
   const request = async (route, body = {}) => {
@@ -7,7 +7,9 @@
     return response.json();
   };
   let input, scenario, catalogScenario;
-  let selectedKind = null, clipSelected = false, clipVerified = false, clipResult = null, clipBusy = false, reportResults = {};
+  const documents = new Map(), documentAttempts = {};
+  const register = (kind, current, previous = []) => { const id = crypto.randomUUID(); documents.set(id, {kind, current, attempts:previous}); return id; };
+  let selectedKind = null, clipSelected = false, clipVerified = false, clipResult = null, clipBusy = false, reportResults = {}, attempts = {};
   const select = file => request('select', {name: file ? file.name : '', type: file ? file.type : ''});
   const download = (name, content, type) => {
     const url = URL.createObjectURL(new Blob([content], {type}));
@@ -36,6 +38,24 @@
           }
           clipResult = {dto, finish_reason:'STOP', model:options.model, project:'Proyecto sintético', filename:'video-sintetico.mp4'};
         }
+        if (clipResult.dto) {
+          try {
+            const archive = await request('mock-archive', {report:clipResult.dto.report, options, half:kind === 'partidos' ? half : null, identity:kind === 'jugador' ? identity : null, focus:instruction, partial:chosen === 'partial'});
+            (attempts[kind] ||= []).push(archive); clipResult.attempt_index = attempts[kind].length - 1;
+          } catch (_) { /* A mock result without a valid archive remains visible. */ }
+        }
+        if (clipResult.error) {
+          try { const mock = await request('mock-archive', {report:{version:1, sections:[{id:'mock-error',kind,source_text:'',partial:true}]}, options, half:kind === 'partidos' ? half : null, identity:kind === 'jugador' ? identity : null, focus:instruction, partial:true}); clipResult.mockOptions = mock.provenance.metadata.options; } catch (_) {}
+        }
+        const list = (documentAttempts[kind] ||= []);
+        if (clipResult.dto && Number.isInteger(clipResult.attempt_index)) {
+          const archive = attempts[kind][clipResult.attempt_index];
+          list.push({result:archive, error:null, request:null, focus:instruction});
+          clipResult.document_id = register(kind, {origin:'generated', report:archive.report, result:archive});
+        } else {
+          list.push({result:null, error:clipResult.error || 'Error sintético', request:{project:'Proyecto sintético', model:options.model, source_basename:'video-sintetico.mp4', created_at:new Date().toISOString(), half:kind === 'partidos' ? half : null, identity:kind === 'jugador' ? identity : null, options:clipResult.mockOptions || {model:options.model}}, focus:instruction});
+        }
+        clipResult.document_attempt_index = list.length - 1;
         reportResults[kind] = clipResult; clipBusy = false;
       }, 400);
       return true;
@@ -44,11 +64,19 @@
     report_result: kind => Promise.resolve({busy:clipBusy && selectedKind === kind, result:reportResults[kind]}),
     play_media: () => Promise.resolve(false),
     stop_media: () => Promise.resolve(false),
+    compile_media: () => Promise.resolve({error: 'Demostración sintética: compilación disponible solo en escritorio.'}),
     trim_media: () => Promise.resolve({error: 'Disponible solo en la aplicación de escritorio.'}),
     cancel_trim: () => Promise.resolve(false),
     save_player_card: async (report, identity) => { const result = await request('player-card', {report, identity}); if (result.svg) { download('jugador.svg', result.svg, 'image/svg+xml'); return {saved:true}; } return {error:'No se pudo generar la tarjeta.'}; },
-    report_fixture: kind => request('report-fixture', {kind}),
-    choose_report: () => Promise.resolve({error: 'La importación solo está disponible en la aplicación de escritorio.'}),
+    report_fixture: async kind => { const dto = await request('report-fixture', {kind}); dto.document_id = register(kind, {origin:'example',report:dto.report,result:null}); return dto; },
+    save_document: async (kind, id, indexes, lineageId) => { try { const entry = documents.get(id); if (!entry || entry.kind !== kind || !Array.isArray(indexes) || indexes.some(i => !Number.isInteger(i) || !documentAttempts[kind]?.[i])) throw Error(); const lineage = lineageId && lineageId !== id ? documents.get(lineageId) : entry; if (!lineage || lineage.kind !== kind) throw Error(); const doc = {format:'gemini-video-document', version:1, current:entry.current, attempts:[...lineage.attempts, ...indexes.map(i => documentAttempts[kind][i])]}; const validated = await request('validate-archive', {data:JSON.stringify(doc)}); download('informe-sintetico.gemini.json', JSON.stringify(validated.document, null, 2), 'application/json'); return {saved:true}; } catch (_) { return {error:'No se pudo guardar el documento.'}; } },
+    save_attempt: (kind, index) => { const archive = attempts[kind]?.[index]; if (!archive) return Promise.resolve({error:'Intento no disponible.'}); download('resultado-sintetico.gemini.json', JSON.stringify(archive, null, 2), 'application/json'); return Promise.resolve({saved:true}); },
+    open_saved_result: kind => new Promise(resolve => {
+      const picker = document.createElement('input'); picker.type = 'file'; picker.accept = '.json,application/json';
+      picker.onchange = async () => { try { const file = picker.files[0]; if (!file) return resolve({cancelled:true}); if (file.size > 12000000) throw Error(); const result = await request('validate-archive', {data:await file.text()}); if (result.document.current.report.sections[0].kind !== kind) throw Error(); result.document_id = register(kind, result.document.current, result.document.attempts); resolve(result); } catch (_) { resolve({error:'No se pudo leer o validar el resultado seleccionado.'}); } };
+      picker.oncancel = () => resolve({cancelled:true}); picker.click();
+    }),
+    choose_report: kind => new Promise(resolve => { const picker = document.createElement('input'); picker.type = 'file'; picker.accept = '.json,.txt,.md'; picker.onchange = async () => { try { const f = picker.files[0]; if (!f) return resolve({cancelled:true}); if (f.size > 8000000) throw Error(); const dto = await request('import-report', {kind, data:await f.text()}); dto.document_id = register(kind,{origin:'imported',report:dto.report,result:null}); resolve(dto); } catch (_) { resolve({error:'No se pudo importar.'}); } }; picker.oncancel = () => resolve({cancelled:true}); picker.click(); }),
     choose_video: () => { input.click(); return Promise.resolve(true); },
     remove_video: () => request('remove-video'),
     update_models: () => request('models', {scenario: catalogScenario.value}),

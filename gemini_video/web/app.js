@@ -348,28 +348,53 @@ function renderReport(section, root, state, kind) {
   if (section.context) overview.append(el('p', 'limitations', 'Contexto: ' + section.context));
   if (section.coverage) { const coverage = el('div', 'coverage'); coverage.append(el('b', '', 'Cobertura'), el('span', '', section.coverage)); overview.append(coverage); }
   if (section.limitations && section.limitations.length) overview.append(el('p', 'limitations', 'Limitaciones: ' + section.limitations.join(' · ')));
-  panel.append(overview);
+  const viewSelector = el('div', 'toolbar-buttons'); viewSelector.setAttribute('aria-label', 'Vista del informe');
+  const availableViews = [['all','Todo'], ['report','Informe']];
+  if ((section.events || []).length || (section.findings || []).length || (section.attributes || []).length) availableViews.push(['evidence','Evidencias']);
+  if ((section.events || []).length) availableViews.push(['visuals','Visualizaciones']);
+  if (!availableViews.some(([id]) => id === state.view)) state.view = 'all';
+  for (const [id,label] of availableViews) { const b = el('button', 'secondary', label); b.setAttribute('aria-pressed', String(state.view === id)); b.addEventListener('click', () => { state.view = id; drawReportBody(state, root); }); viewSelector.append(b); }
+  panel.append(viewSelector, overview);
   if (kind === 'jugador') panel.append(playerCard(section, state));
   const rows = el('div', 'report-grid');
   const timeline = reportCard('Línea de tiempo', (section.events || []).length + ' EVENTOS OBSERVADOS');
   const list = el('div', 'timeline');
+  const participantJersey = p => p.jersey !== undefined ? p.jersey : players.get(p.player_id)?.jersey;
+  const participantTeam = p => p.team_id || players.get(p.player_id)?.team_id;
+  const jerseyMatches = (event, jersey, team) => {
+    const participants = (event.participants || []).filter(p => !team || participantTeam(p) === team);
+    if (jersey === '__unknown') return participants.some(p => participantJersey(p) === undefined) || (!team && !(event.participants || []).length);
+    return participants.some(p => participantJersey(p) !== undefined && String(participantJersey(p)) === jersey);
+  };
   if ((kind === 'clip' || kind === 'partidos' || kind === 'jugador') && (section.events || []).length) {
     const filters = el('div', 'clip-filters');
+    const teamFilter = (state.filters || {}).team || '';
+    const jerseys = new Set(); let unknownJersey = false;
+    for (const event of section.events) {
+      if (teamFilter && event.team_id !== teamFilter) continue;
+      if (!teamFilter && !(event.participants || []).length) unknownJersey = true;
+      for (const participant of event.participants || []) {
+        if (teamFilter && participantTeam(participant) !== teamFilter) continue;
+        const jersey = participantJersey(participant);
+        if (jersey === undefined) unknownJersey = true; else jerseys.add(jersey);
+      }
+    }
     for (const [key, label, values] of [
       ['team', 'Equipo', [...teams.values()].map(t => [t.id, t.name])],
       ['player', 'Jugador', [...players.values()].map(p => [p.id, (p.name || 'Jugador') + (p.jersey !== undefined ? ' #' + p.jersey : '')]).concat(section.events.some(e => (e.participants || []).some(p => p.unknown)) ? [['__unknown', 'Participante desconocido']] : [])],
-      ['type', 'Tipo', [...new Set(section.events.map(e => e.type))].map(x => [x, x])]]) {
+      ['type', 'Tipo', [...new Set(section.events.map(e => e.type))].map(x => [x, x])],
+      ['jersey', 'Dorsal', [...jerseys].sort((a,b) => a-b).map(n => [String(n), '#' + n]).concat(unknownJersey ? [['__unknown', 'Dorsal desconocido']] : [])]]) {
       const wrapper = el('label', '', label); const select = el('select');
       select.append(new Option('Todos', ''), ...values.map(([id, name]) => new Option(name, id)));
       select.value = (state.filters || {})[key] || '';
-      select.addEventListener('change', () => { state.filters = {...state.filters, [key]: select.value}; drawReportBody(state, root); });
+      select.addEventListener('change', () => { state.filters = {...state.filters, [key]: select.value, ...(key === 'team' ? {jersey:''} : {})}; drawReportBody(state, root); });
       wrapper.append(select); filters.append(wrapper);
     }
     timeline.append(filters);
   }
   const filters = state.filters || {};
   for (const event of [...(section.events || [])].sort((a,b) => a.time_s-b.time_s)) {
-    if ((kind === 'clip' || kind === 'partidos' || kind === 'jugador') && ((filters.team && event.team_id !== filters.team) || (filters.type && event.type !== filters.type) || (filters.player && !(event.participants || []).some(p => filters.player === '__unknown' ? p.unknown : p.player_id === filters.player)))) continue;
+    if ((kind === 'clip' || kind === 'partidos' || kind === 'jugador') && ((filters.team && event.team_id !== filters.team) || (filters.type && event.type !== filters.type) || (filters.jersey && !jerseyMatches(event, filters.jersey, filters.team)) || (filters.player && !(event.participants || []).some(p => filters.player === '__unknown' ? p.unknown : p.player_id === filters.player)))) continue;
     const row = el('div', 'event'); row.id = 'event-' + event.id;
     const time = el('a', 'time', stamp(event.time_s)); time.href = '#event-' + event.id; time.title = 'Tiempo del archivo · sin reproducción';
     if (state.verified && event.time_s < state.duration) {
@@ -425,7 +450,7 @@ function renderReport(section, root, state, kind) {
   if (observed.length) {
     const counts = new Map();
     observed.forEach(event => counts.set(event.type, (counts.get(event.type) || 0) + 1));
-    const chart = reportCard('Tipos de evento', 'RECUENTO OBSERVADO');
+    const chart = reportCard('Tipos de evento', 'RECUENTO OBSERVADO'); chart.classList.add('visualization-card');
     const maximum = Math.max(...counts.values());
     for (const [type, count] of counts) {
       const line = el('div', 'bar-row');
@@ -449,7 +474,12 @@ function renderReport(section, root, state, kind) {
     }
     side.append(insights);
   }
-  rows.append(side); panel.append(rows); root.append(panel);
+  rows.append(side); panel.append(rows);
+  if (state.view === 'report') rows.hidden = true;
+  if (state.view === 'evidence' || state.view === 'visuals') { overview.hidden = true; panel.querySelector('.player-card')?.setAttribute('hidden',''); }
+  if (state.view === 'evidence') panel.querySelector('.visualization-card')?.setAttribute('hidden','');
+  if (state.view === 'visuals') { timeline.hidden = true; for (const child of side.children) if (!child.classList.contains('visualization-card')) child.hidden = true; }
+  root.append(panel);
 }
 function playerCard(section, state) {
   const card = el('section', 'player-card');
@@ -508,7 +538,7 @@ function showSection(name) {
         await api().stop_media(config.kind);
         await api().verify_media(config.kind, false);
         state.verified = false;
-        state.dto = result; state.cardIdentity = null; state.provenance = ''; state.rawError = ''; state.filters = {};
+        state.dto = result; state.documentId = result.document_id; state.lineageId = null; state.loadedAttempts = []; state.attempts = []; state.cardIdentity = null; state.provenance = ''; state.rawError = ''; state.filters = {};
         const checkbox = document.querySelector('.media-verify input');
         if (activeSection === name && checkbox) { checkbox.checked = false; checkbox.disabled = !state.duration; }
         state.message = importFile ? 'Informe importado.' : 'Ejemplo sintético cargado.';
@@ -518,16 +548,65 @@ function showSection(name) {
     } finally {
       state.pending = false;
       if (activeSection === name) {
-        const view = byId('report-view');
-        view.querySelectorAll('.toolbar-buttons button').forEach(button => { button.disabled = false; });
-        view.querySelector('.report-status').textContent = state.message;
-        drawReportBody(state, view.querySelector('.report-body'));
+        showSection(name);
       }
     }
   }
   example.addEventListener('click', () => loadReport(false));
   open.addEventListener('click', () => loadReport(true));
-  buttons.append(example, open); toolbar.append(summary, buttons); root.append(toolbar, message);
+  buttons.append(example, open);
+  if (state.dto && state.documentId) {
+    const save = el('button', 'secondary', 'Guardar informe e intentos');
+    save.addEventListener('click', async () => { save.disabled = true; try { const indexes = (state.attempts || []).map(a => a.documentIndex).filter(Number.isInteger); const result = await api().save_document(config.kind, state.documentId, indexes, state.lineageId || null); state.message = result.saved ? 'Informe e intentos guardados.' : result.cancelled ? 'Guardado cancelado.' : result.error; message.textContent = state.message; } catch (_) { message.textContent = 'No se pudo guardar.'; } finally { save.disabled = false; } });
+    buttons.append(save);
+  }
+  toolbar.append(summary, buttons); root.append(toolbar, message);
+  const compare = reportCard('Comparar resultados guardados', 'DOS ARCHIVOS ELEGIDOS EXPLÍCITAMENTE');
+  compare.append(el('p', 'chart-note', 'Abre A y B por separado. Los datos se muestran como fueron guardados; el cargo real es desconocido.'));
+  const compareButtons = el('div', 'toolbar-buttons');
+  for (const slot of ['A', 'B']) {
+    const button = el('button', 'secondary', 'Abrir ' + slot);
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        const result = await api().open_saved_result(config.kind);
+        if (result.document) { state.verified = false; await api().verify_media(config.kind, false); await api().stop_media(config.kind); (state.compare ||= {})[slot] = result; showSection(name); }
+        else if (result.error) { state.message = result.error; message.textContent = result.error; }
+      } catch (_) { message.textContent = 'No se pudo abrir el resultado.'; }
+      finally { button.disabled = false; }
+    });
+    compareButtons.append(button);
+  }
+  compare.append(compareButtons);
+  const columns = el('div', 'compare-grid');
+  for (const slot of ['A', 'B']) {
+    const column = reportCard('Resultado ' + slot, state.compare?.[slot] ? 'ARCHIVO VALIDADO' : 'SIN ABRIR');
+    const loaded = state.compare?.[slot];
+    if (loaded) {
+      const doc = loaded.document, currentReport = doc.current, section = currentReport.report.sections[0];
+      const result = currentReport.result, p = result?.provenance, m = p?.metadata;
+      column.append(el('p', 'chart-note', 'Origen: ' + ({generated:'Generado', imported:'Importado', example:'Ejemplo sintético'}[currentReport.origin]) + ' · Intentos guardados: ' + doc.attempts.length + (section.partial ? ' · PARCIAL' : '')));
+      if (m) {
+        const identity = p.identity ? [p.identity.name, p.identity.team, p.identity.jersey && ('#' + p.identity.jersey), p.identity.position].filter(Boolean).join(' · ') : '';
+        column.append(el('p', 'chart-note', [p.source_basename, 'Solicitud: ' + p.created_at, p.source_mtime ? 'Modificado: ' + p.source_mtime : 'Modificación desconocida', p.half || '', identity, m.project || 'Proyecto desconocido', m.finish_reason].filter(Boolean).join(' · ')));
+        column.append(el('p', 'chart-note', 'Modelo: ' + m.options.model + ' · Tokens: ' + (m.usage.total_token_count ?? 'sin dato') + ' · Estimación histórica no verificada; cargo real desconocido'));
+        for (const [label, value] of [['Foco explícito', result.focus === undefined ? (p.focus === undefined ? 'No disponible en este archivo' : p.focus) : result.focus], ['Modelo y ajustes efectivos', m.options], ['Métricas comunicadas', m.usage], ['Estimación histórica no verificada (USD)', m.cost_estimate], ['Tiempos (segundos)', m.seconds]]) { const details = el('details'); details.append(el('summary', '', label), el('pre', 'report-prose', JSON.stringify(value, null, 2))); column.append(details); }
+      } else column.append(el('p', 'chart-note', 'Modelo, ajustes, métricas y fuente de generación desconocidos.'));
+      const raw = el('details'); raw.append(el('summary', '', 'Respuesta original'), el('pre', 'report-prose', section.source_text)); column.append(raw);
+      if (doc.attempts.length) { const attempts = el('details'); attempts.append(el('summary', '', 'Intentos guardados por separado')); doc.attempts.forEach((attempt, i) => { const entry = el('details'); entry.append(el('summary', '', 'Intento ' + (i + 1)), el('pre', 'report-prose', JSON.stringify(attempt, null, 2))); attempts.append(entry); }); column.append(attempts); }
+      const use = el('button', 'secondary', 'Mostrar informe ' + slot);
+      use.addEventListener('click', async () => {
+        state.dto = loaded.dto; state.documentId = loaded.document_id; state.lineageId = loaded.document_id; state.loadedAttempts = doc.attempts; state.attempts = []; state.cardIdentity = p?.identity || null;
+        state.provenance = m ? ['Archivo abierto', p.source_basename, p.created_at, m.project, m.options.model, m.finish_reason].filter(Boolean).join(' · ') : 'Archivo abierto · ' + currentReport.origin;
+        state.rawError = ''; state.filters = {}; state.verified = false;
+        await api().stop_media(config.kind); await api().verify_media(config.kind, false);
+        showSection(name);
+      });
+      column.append(use);
+    }
+    columns.append(column);
+  }
+  compare.append(columns); root.append(compare);
   const context = el('details', 'context-box'); const title = el('summary', '', 'Preparar contexto'); context.append(title, el('p', '', 'Contexto y foco acompañan al vídeo en una única solicitud explícita.'));
   context.open = true;
   if (name === 'jugadores') {
@@ -573,18 +652,32 @@ function mediaPanel(kind, state) {
   }
   const start = input('Inicio (s)'); const end = input('Fin (s)');
   const trim = el('button', 'primary', 'Guardar recorte MP4');
-  const cancel = el('button', 'secondary', 'Cancelar recorte');
+  const cancel = el('button', 'secondary', 'Cancelar operación');
   controls.append(trim, cancel);
   const status = el('p', 'report-status'); status.setAttribute('role', 'status');
   const progress = el('progress'); progress.max = 1; progress.hidden = true;
+  const extra = el('details', 'media-tools'); extra.append(el('summary', '', 'Compilación y división manual'));
+  extra.append(el('p', 'chart-note', 'Una sola fuente · añade hasta 20 intervalos en el orden deseado, máximo una hora total. Se permiten solapamientos y repeticiones. La división prepara dos recortes que debes guardar por separado.'));
+  const extraButtons = el('div', 'toolbar-buttons');
+  const addRange = el('button', 'secondary', 'Añadir intervalo'); const compile = el('button', 'primary', 'Guardar compilación MP4');
+  const middleLabel = el('label', '', 'Punto de división (s)'); const middle = el('input'); middle.type = 'number'; middle.min = '0'; middle.step = '0.001'; middleLabel.append(middle);
+  const first = el('button', 'secondary', 'Preparar primera parte'); const second = el('button', 'secondary', 'Preparar segunda parte');
+  const rangeList = el('ol'); let ranges = [];
+  function drawRanges() { rangeList.replaceChildren(); ranges.forEach((range, index) => { const row = el('li', '', range[0] + '–' + range[1] + ' s '); const remove = el('button', 'secondary', 'Quitar'); remove.addEventListener('click', () => { ranges.splice(index, 1); drawRanges(); }); row.append(remove); rangeList.append(row); }); }
+  addRange.addEventListener('click', () => { const a=Number(start.value), b=Number(end.value); if (!start.value || !end.value || !Number.isFinite(a) || !Number.isFinite(b) || a < 0 || a >= b || b > state.duration || ranges.length >= 20 || ranges.reduce((sum,r) => sum+r[1]-r[0], b-a) > 3600) { status.textContent = 'Intervalo no válido o límite de compilación alcanzado.'; return; } ranges.push([a,b]); drawRanges(); });
+  compile.addEventListener('click', async () => { if (!ranges.length) { status.textContent = 'Añade intervalos de este vídeo.'; return; } compile.disabled = true; try { const result = await api().compile_media(kind, ranges); if (result.error) status.textContent = result.error; else if (result.cancelled) status.textContent = 'Guardado cancelado.'; else await refresh(); } catch (_) { status.textContent = 'No se pudo iniciar la compilación.'; } finally { compile.disabled = busy || !filename; } });
+  function split(which) { const mid = Number(middle.value); if (!middle.value || !Number.isFinite(mid) || mid <= 0 || mid >= state.duration) { status.textContent = 'Introduce un punto interior al vídeo.'; return; } start.value = which === 1 ? 0 : mid; end.value = which === 1 ? mid : state.duration; status.textContent = 'Intervalo preparado. Guarda esta parte con un nombre propio y después prepara la otra.'; }
+  first.addEventListener('click', () => split(1)); second.addEventListener('click', () => split(2));
+  extraButtons.append(addRange, compile); extra.append(extraButtons, rangeList, middleLabel, first, second);
   if (kind === 'partidos') {
-    const tools = el('details', 'media-tools'); tools.append(el('summary', '', 'Reproductor y recorte'), playerControls, playerStatus, controls, progress, status);
+    const tools = el('details', 'media-tools'); tools.append(el('summary', '', 'Reproductor y recorte'), playerControls, playerStatus, controls, extra, progress, status);
     panel.append(choose, name, verifyLabel, tools);
-  } else panel.append(choose, name, playerControls, verifyLabel, playerStatus, controls, progress, status);
+  } else panel.append(choose, name, playerControls, verifyLabel, playerStatus, controls, extra, progress, status);
   let busy = false, filename = null, playing = false;
   function update(data) {
     if (!data) return;
     const priorVerified = state.verified, priorDuration = state.duration;
+    if (filename !== data.filename) { ranges = []; drawRanges(); }
     busy = !!data.busy; filename = data.filename; playing = !!data.playing;
     state.verified = !!data.verified; state.duration = data.duration; state.filename = data.filename; verify.checked = state.verified;
     if (panel.isConnected) panel.dispatchEvent(new Event('clip-media-changed', {bubbles:true}));
@@ -593,7 +686,7 @@ function mediaPanel(kind, state) {
     if (filename) playTime.max = data.duration;
     name.textContent = filename ? filename + ' · ' + Number(data.duration).toFixed(3) + ' s' : 'Ningún vídeo seleccionado.';
     status.textContent = data.status || '';
-    choose.disabled = busy || state.pending; trim.disabled = busy || state.pending || !filename; cancel.disabled = !busy;
+    choose.disabled = busy || state.pending; trim.disabled = compile.disabled = addRange.disabled = first.disabled = second.disabled = busy || state.pending || !filename; cancel.disabled = !busy;
     progress.hidden = !busy; if (data.progress !== null && data.progress !== undefined) progress.value = data.progress; else progress.removeAttribute('value');
     if (filename) { start.max = end.max = data.duration; }
     if (panel.isConnected && (priorVerified !== state.verified || priorDuration !== state.duration)) {
@@ -603,7 +696,7 @@ function mediaPanel(kind, state) {
   async function refresh() { try { update(await api().media_state(kind)); } catch (_) { status.textContent = 'No se pudo consultar el vídeo.'; } }
   choose.addEventListener('click', async () => {
     choose.disabled = true;
-    try { const result = await api().choose_media(kind); if (result.error) status.textContent = result.error; else if (result.cancelled) status.textContent = 'Selección cancelada.'; else { update(result); } }
+    try { const result = await api().choose_media(kind); if (result.error) status.textContent = result.error; else if (result.cancelled) status.textContent = 'Selección cancelada.'; else { ranges = []; drawRanges(); update(result); } }
     catch (_) { status.textContent = 'No se pudo seleccionar el vídeo.'; }
     finally { choose.disabled = busy || state.pending; }
   });
@@ -664,7 +757,8 @@ function clipGeneration(state, kind, sectionName) {
     mockLabel.append(mock); fields.append(mockLabel);
   }
   panel.append(fields, button);
-  if (state.attempts?.length) { const history = el('details'); history.append(el('summary', '', 'Intentos de generación')); for (const attempt of state.attempts) { history.append(el('p', 'chart-note', attempt.provenance)); if (attempt.raw) { const raw = el('details'); raw.append(el('summary', '', 'Respuesta parcial o no validada'), el('pre', 'report-prose', attempt.raw)); history.append(raw); } } panel.append(history); }
+  if (state.loadedAttempts?.length) { const saved = el('details'); saved.append(el('summary', '', 'Intentos abiertos del documento')); state.loadedAttempts.forEach((attempt, i) => { const item = el('details'); item.append(el('summary', '', 'Intento guardado ' + (i + 1)), el('pre', 'report-prose', JSON.stringify(attempt, null, 2))); saved.append(item); }); panel.append(saved); }
+  if (state.attempts?.length) { const history = el('details'); history.append(el('summary', '', 'Intentos de generación')); for (const attempt of state.attempts) { history.append(el('p', 'chart-note', attempt.provenance)); if (Number.isInteger(attempt.index)) { const save = el('button', 'secondary', 'Guardar este intento'); const status = el('span', 'chart-note'); save.addEventListener('click', async () => { save.disabled = true; try { const result = await api().save_attempt(kind, attempt.index); status.textContent = result.saved ? ' Resultado guardado.' : result.cancelled ? ' Guardado cancelado.' : ' ' + result.error; } catch (_) { status.textContent = ' No se pudo guardar.'; } finally { save.disabled = false; } }); history.append(save, status); } if (attempt.raw) { const raw = el('details'); raw.append(el('summary', '', 'Respuesta parcial o no validada'), el('pre', 'report-prose', attempt.raw)); history.append(raw); } } panel.append(history); }
   if (state.rawError) { const raw = el('details'); raw.append(el('summary', '', 'Respuesta parcial o no validada'), el('pre', 'report-prose', state.rawError)); panel.append(raw); }
   function choices(select, entries, value) {
     const existing = Array.from(select.options, o => [o.value, o.textContent]);
@@ -712,14 +806,14 @@ function clipGeneration(state, kind, sectionName) {
       do { await new Promise(resolve => setTimeout(resolve, 300)); result = await api().report_result(kind); } while (result.busy);
       if (!result.result) throw Error();
       const attempt = result.result;
-      (state.attempts ||= []).push({provenance:['Intento', attempt.project, attempt.model, attempt.filename, attempt.finish_reason || (attempt.error ? 'Error' : ''), attempt.metrics, attempt.cleanup_failed ? 'No se pudo eliminar el archivo remoto' : ''].filter(Boolean).join(' · '), raw:attempt.raw || (attempt.dto?.report.sections[0].partial ? attempt.dto.report.sections[0].source_text : '')});
+      (state.attempts ||= []).push({index:attempt.attempt_index, documentIndex:attempt.document_attempt_index, provenance:['Intento', attempt.project, attempt.model, attempt.filename, attempt.finish_reason || (attempt.error ? 'Error' : ''), attempt.metrics, attempt.cleanup_failed ? 'No se pudo eliminar el archivo remoto' : ''].filter(Boolean).join(' · '), raw:attempt.raw || (attempt.dto?.report.sections[0].partial ? attempt.dto.report.sections[0].source_text : '')});
       if ((kind === 'partidos' || kind === 'jugador') && result.result.dto && state.dto && result.result.dto.report.sections[0].partial) {
         state.rawError = result.result.dto.report.sections[0].source_text;
         state.attemptProvenance = ['Último intento', result.result.project, result.result.model, result.result.filename, result.result.finish_reason, result.result.metrics].filter(Boolean).join(' · ');
         state.message = 'Respuesta parcial conservada; se mantiene el informe anterior.';
       } else if (result.result.dto) {
         if (kind === 'jugador') state.cardIdentity = requestIdentity;
-        state.attemptProvenance = ''; state.dto = result.result.dto; state.filters = {}; state.verified = false; state.rawError = '';
+        state.attemptProvenance = ''; state.dto = result.result.dto; state.documentId = result.result.document_id; state.filters = {}; state.verified = false; state.rawError = '';
         await api().verify_media(kind, false);
         state.provenance = ['Generación', result.result.project, result.result.model, result.result.filename, result.result.finish_reason, result.result.metrics, result.result.cleanup_failed ? 'No se pudo eliminar el archivo remoto' : ''].filter(Boolean).join(' · ');
         state.message = 'Análisis recibido. Confirma la correspondencia del vídeo para reproducir eventos.';

@@ -12,6 +12,7 @@ from .webview_app import html_document
 from .worker import WorkerError
 
 MAX_BODY = 16384
+MAX_ARCHIVE_BODY = 12_500_000
 
 
 class DemoBridge(Bridge):
@@ -135,13 +136,13 @@ def make_server():
             if not self.safe_request(post=True):
                 return self.reply(403)
             if self.path not in ('/api/state', '/api/select', '/api/remove-video', '/api/analyze', '/api/export', '/api/profile',
-                                 '/api/models', '/api/model', '/api/report-fixture', '/api/player-card'):
+                                 '/api/models', '/api/model', '/api/report-fixture', '/api/player-card', '/api/mock-archive', '/api/validate-archive', '/api/import-report'):
                 return self.reply(404)
             try:
                 if self.headers.get_all('Content-Length') is None or len(self.headers.get_all('Content-Length')) != 1 or self.headers.get('Transfer-Encoding'):
                     raise ValueError()
                 length = int(self.headers['Content-Length'])
-                if length < 0 or length > MAX_BODY or self.headers.get('Content-Type') != 'application/json':
+                if length < 0 or length > (MAX_ARCHIVE_BODY if self.path in ('/api/mock-archive', '/api/validate-archive', '/api/import-report') else MAX_BODY) or self.headers.get('Content-Type') != 'application/json':
                     raise ValueError()
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
@@ -163,6 +164,23 @@ def make_server():
                 elif self.path == '/api/player-card' and set(payload) == {'report', 'identity'}:
                     from .player_card import player_card
                     result = {'svg': player_card(payload['report'], payload['identity'])}
+                elif self.path == '/api/mock-archive' and set(payload) == {'report', 'options', 'half', 'identity', 'partial', 'focus'}:
+                    from .archive import validate_archive
+                    from datetime import datetime, timezone
+                    options = parse_options(payload['options'], 'video', (payload['options'].get('model'),))
+                    result_obj = replace(demo_run(Path('synthetic.mp4'), '', options, lambda _: None), project_label='Proyecto sintético', finish_reason='MAX_TOKENS' if payload['partial'] else 'STOP', partial=payload['partial'])
+                    result = validate_archive({'format': 'gemini-video-result', 'version': 1, 'report': payload['report'], 'focus': payload['focus'], 'provenance': {'created_at': datetime.now(timezone.utc).isoformat(), 'source_basename': 'video-sintetico.mp4', 'source_mtime': None, 'half': payload['half'], 'identity': payload['identity'], 'metadata': metadata(result_obj)}})
+                elif self.path == '/api/validate-archive' and set(payload) == {'data'}:
+                    from .archive import decode_archive
+                    from .report import semantic_dto
+                    envelope = decode_archive(payload['data'].encode('utf-8'))
+                    if envelope['format'] == 'gemini-video-result':
+                        document = {'format':'gemini-video-document', 'version':1, 'current':{'origin':'generated','report':envelope['report'],'result':envelope},'attempts':[]}
+                    else: document = envelope
+                    result = {'document': document, 'dto': semantic_dto(document['current']['report'])}
+                elif self.path == '/api/import-report' and set(payload) == {'kind', 'data'}:
+                    from .report import import_text, semantic_dto
+                    result = semantic_dto(import_text(payload['data'], payload['kind']))
                 elif self.path == '/api/model' and set(payload) == {'model'}:
                     result = bridge.select_model(payload['model'])
                 elif self.path == '/api/export' and not payload:

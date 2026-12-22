@@ -16,6 +16,12 @@ def valid_range(start, end, duration):
             and 0 <= start < end <= duration <= MAX_DURATION)
 
 
+def valid_compilation(ranges, duration):
+    return (isinstance(ranges, list) and 1 <= len(ranges) <= 20
+            and all(isinstance(r, list) and len(r) == 2 and valid_range(r[0], r[1], duration) for r in ranges)
+            and sum(r[1]-r[0] for r in ranges) <= 3600)
+
+
 class UploadSource(os.PathLike):
     """An owned duplicate of a selected source; never constructed from renderer paths."""
     def __init__(self, fd, name):
@@ -160,6 +166,82 @@ class LocalMedia:
                 self.status = 'No se pudo iniciar el recorte.'
                 return False
             return True
+
+    def start_compilation(self, output, ranges):
+        """Re-encode ordered ranges from one selected descriptor. Overlap is allowed."""
+        with self.lock:
+            if (self.busy or self.fd is None or not valid_compilation(ranges, self.duration)
+                or not isinstance(output, str) or not os.path.isabs(output) or Path(output).suffix.lower() != '.mp4'):
+                return False
+            self.busy, self.cancelled, self.progress = True, False, 0
+            self.status = 'Preparando compilación…'
+            source = os.dup(self.fd)
+            try:
+                threading.Thread(target=self._compile, args=(source, output, [tuple(r) for r in ranges]), daemon=True).start()
+            except Exception:
+                os.close(source); self.busy = False; self.status = 'No se pudo iniciar la compilación.'
+                return False
+            return True
+
+    def _compile(self, source, output, ranges):
+        temp = None; outfd = None; process = None
+        try:
+            # Detect the optional first audio stream on the same descriptor, without network.
+            probe = subprocess.run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file,pipe', '-enable_drefs', '0', '-f', 'mov', '-select_streams', 'a:0', '-show_entries', 'stream=index', '-of', 'json', '/proc/self/fd/%d' % source], pass_fds=(source,), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, check=True)
+            if len(probe.stdout) > 65536: raise ValueError('Invalid probe')
+            info = json.loads(probe.stdout); audio = bool(info.get('streams'))
+            outfd, temp = tempfile.mkstemp(prefix='.gemini-video-', suffix='.mp4', dir=Path(output).parent)
+            filters = []
+            for i, (start, end) in enumerate(ranges):
+                length = end - start
+                filters.append('[%d:v:0]trim=duration=%s,setpts=PTS-STARTPTS[v%d]' % (i, length, i))
+                if audio: filters.append('[%d:a:0]atrim=duration=%s,asetpts=PTS-STARTPTS[a%d]' % (i, length, i))
+            inputs = ''.join('[v%d]%s' % (i, '[a%d]' % i if audio else '') for i in range(len(ranges)))
+            filters.append(inputs + 'concat=n=%d:v=1:a=%d[vout]%s' % (len(ranges), int(audio), '[aout]' if audio else ''))
+            with self.lock:
+                if self.cancelled: return
+                # Each input independently opens the authorized descriptor and decodes only
+                # its seek-bounded interval. Keep the graph limit as a fail-closed guard.
+                cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-filter_buffered_frames', '128', '-filter_complex_threads', '2']
+                for start, end in ranges:
+                    cmd += ['-threads', '1', '-protocol_whitelist', 'file,pipe', '-enable_drefs', '0', '-f', 'mov', '-ss', str(start), '-t', str(end-start), '-i', '/proc/self/fd/%d' % source]
+                cmd += ['-filter_complex', ';'.join(filters), '-map', '[vout]']
+                if audio: cmd += ['-map', '[aout]', '-c:a', 'aac']
+                cmd += ['-c:v', 'libx264', '-threads', '2', '-f', 'mp4', '-y', '-progress', 'pipe:1', '/proc/self/fd/%d' % outfd]
+                self.process = subprocess.Popen(cmd, pass_fds=(source,outfd), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                process = self.process; self.status = 'Creando compilación…'
+            total = sum(end-start for start,end in ranges)
+            for line in process.stdout:
+                if line.startswith('out_time_us='):
+                    try:
+                        value = int(line.partition('=')[2]) / 1_000_000 / total
+                        with self.lock: self.progress = min(.99, max(0, value))
+                    except ValueError: pass
+            process.stdout.close(); code = process.wait()
+            with self.lock:
+                self.process = None
+                if self.cancelled: return
+                if code: raise RuntimeError('ffmpeg failed')
+                os.fsync(outfd)
+                os.link(temp, output, follow_symlinks=False)
+                self.progress, self.status = 1, 'Compilación guardada.'
+        except FileExistsError:
+            with self.lock: self.status = 'El archivo de destino ya existe. Elige otro nombre.'
+        except Exception:
+            with self.lock: self.status = 'No se pudo crear la compilación. Comprueba FFmpeg, el vídeo y el destino.'
+        finally:
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try: process.wait(timeout=2)
+                except subprocess.TimeoutExpired: process.kill(); process.wait()
+            if outfd is not None: os.close(outfd)
+            if temp is not None:
+                try: os.unlink(temp)
+                except FileNotFoundError: pass
+            os.close(source)
+            with self.lock:
+                if self.cancelled: self.status = 'Compilación cancelada.'
+                self.process = None; self.busy = False
 
     def cancel(self):
         with self.lock:

@@ -10,7 +10,9 @@ import stat
 
 from .credentials import ProfileCredential, CredentialError, CredentialEmptyError, CredentialFormatError, StorageError, CredentialStore
 from .profiles import ProfileStore, MemoryProfiles
-from .export import ExportError, save_result
+from .export import ExportError, save_result, metadata
+from .archive import save_archive, open_archive, validate_document
+from datetime import datetime, timezone
 from .options import MODEL, FLASH, Options, capabilities, effective_options
 from .catalog import CatalogError, Entry, catalog_message, list_models, filter_models
 from .session import Session, demo_run, live_run
@@ -81,6 +83,9 @@ class Bridge:
         self._report_request = None
         self._clip_result = None
         self._report_results = {}
+        self._saved_attempts = {}
+        self._documents = {}
+        self._document_attempts = {}
         self._dialog = False
         self._configured = False
         self._status = "Listo"
@@ -273,6 +278,31 @@ class Bridge:
                     self._clip_result = {'dto': dto, 'finish_reason': result.finish_reason, 'metrics': format_metrics(result), 'model': result.options.model, 'project': result.project_label, 'filename': request['filename'], 'cleanup_failed': result.cleanup_failed}
                 except (ReportError, ValueError, TypeError):
                     self._clip_result = {'error': 'La respuesta no cumple el contrato del informe.', 'raw': result.text, 'finish_reason': result.finish_reason, 'project': result.project_label, 'model': result.options.model, 'filename': request['filename'], 'metrics': format_metrics(result), 'cleanup_failed': result.cleanup_failed}
+            if not error:
+                try:
+                    report = self._clip_result.get('dto', {}).get('report')
+                    if report is None:
+                        report = {'version': 1, 'sections': [{'id': 'raw-result', 'kind': request['kind'], 'source_text': result.text, 'partial': True}]}
+                    envelope = {'format': 'gemini-video-result', 'version': 1, 'report': report,
+                                'focus': request['focus'], 'provenance': {'created_at': request['created_at'], 'source_basename': request['filename'],
+                                               'source_mtime': request['source_mtime'], 'half': request['half'], 'identity': request['identity'], 'metadata': metadata(result)}}
+                    attempts = self._saved_attempts.setdefault(request['kind'], [])
+                    attempts.append((envelope, request['credential']))
+                    self._clip_result['attempt_index'] = len(attempts) - 1
+                except (ValueError, TypeError, ExportError):
+                    pass
+            try:
+                if error:
+                    attempt = {'result': None, 'error': self._clip_result['error'], 'request': {k: request[k] for k in ('project', 'model', 'created_at', 'half', 'identity', 'options')} | {'source_basename': request['filename']}, 'focus': request['focus']}
+                else:
+                    attempt = {'result': envelope, 'error': self._clip_result.get('error'), 'request': None, 'focus': request['focus']}
+                    if self._clip_result.get('dto'):
+                        self._clip_result['document_id'] = self._register_document(request['kind'], {'origin': 'generated', 'report': envelope['report'], 'result': envelope})
+                records = self._document_attempts.setdefault(request['kind'], [])
+                records.append((attempt, request['credential']))
+                self._clip_result['document_attempt_index'] = len(records) - 1
+            except (ValueError, TypeError, UnboundLocalError):
+                pass
             self._report_results[request['kind']] = self._clip_result
             self._status = 'Análisis finalizado.' if not error else 'Error en el análisis.'
             self._changed()
@@ -431,12 +461,39 @@ class Bridge:
         finally:
             self._end_dialog()
 
+    def compile_media(self, kind, ranges):
+        if kind != self._media_section or not self._begin_dialog():
+            return {'error': 'Selecciona primero el vídeo de esta sección.'}
+        try:
+            from .local_media import valid_compilation
+            if not valid_compilation(ranges, self._media.state()['duration']):
+                return {'error': 'Revisa los intervalos; máximo 20 y una hora en total.'}
+            import webview
+            selected = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename='compilacion.mp4')
+            if not selected: return {'cancelled': True}
+            if len(selected) != 1 or not self._media.start_compilation(selected[0], ranges):
+                return {'error': 'Elige un destino MP4 válido.'}
+            return {'started': True}
+        except Exception:
+            return {'error': 'No se pudo iniciar la compilación.'}
+        finally:
+            self._end_dialog()
+
     def cancel_trim(self, kind):
         return kind == self._media_section and self._media.cancel()
 
+    def _register_document(self, kind, current, attempts=()):
+        doc = validate_document({'format': 'gemini-video-document', 'version': 1, 'current': current, 'attempts': list(attempts)})
+        if doc['current']['report']['sections'][0]['kind'] != kind: raise ValueError()
+        token = secrets.token_urlsafe(24)
+        self._documents[token] = (kind, doc)
+        return token
+
     def report_fixture(self, kind):
         try:
-            return fixture(kind)
+            dto = fixture(kind)
+            dto['document_id'] = self._register_document(kind, {'origin': 'example', 'report': dto['report'], 'result': None})
+            return dto
         except (ValueError, ReportError):
             return None
 
@@ -462,7 +519,9 @@ class Bridge:
                 data = stream.read(MAX_TEXT * 4 + 1)
             if len(data) > MAX_TEXT * 4:
                 raise ValueError('Too large')
-            return semantic_dto(import_text(data.decode('utf-8'), kind, partial=(kind == 'partidos' and path.suffix.lower() == '.md')))
+            dto = semantic_dto(import_text(data.decode('utf-8'), kind, partial=(kind == 'partidos' and path.suffix.lower() == '.md')))
+            dto['document_id'] = self._register_document(kind, {'origin': 'imported', 'report': dto['report'], 'result': None})
+            return dto
         except Exception:
             return {'error': 'No se pudo leer o validar el informe seleccionado.'}
         finally:
@@ -599,6 +658,7 @@ class Bridge:
                     or any((ord(c) < 32 and c not in '\n\r\t') or 0xD800 <= ord(c) <= 0xDFFF for c in context + instruction)):
                 return False
             context = context if context.strip() else ''
+            original_instruction = instruction
             instruction = instruction if instruction.strip() else ''
             try:
                 options = parse_options(data, 'video', self._entry().available())
@@ -619,7 +679,11 @@ class Bridge:
                 finally:
                     source.close()
             label = credential.redact(profile['name']) if credential else profile['name']
-            self._report_request = {'kind': kind, 'duration': media['duration'], 'context': context, 'filename': media['filename'], 'project': label, 'model': options.model}
+            try:
+                source_mtime = datetime.fromtimestamp(os.fstat(source.fd).st_mtime, timezone.utc).isoformat()
+            except (OSError, OverflowError, ValueError):
+                source_mtime = None
+            self._report_request = {'kind': kind, 'duration': media['duration'], 'context': context, 'filename': media['filename'], 'project': label, 'model': options.model, 'half': half, 'identity': dict(identity) if kind == 'jugador' else None, 'created_at': datetime.now(timezone.utc).isoformat(), 'source_mtime': source_mtime, 'credential': credential, 'options': effective_options(options, 'video'), 'focus': original_instruction}
             self._clip_result = None
             self._report_results.pop(kind, None)
             self._phase, self._status = 'starting', 'Iniciando análisis de clip…'
@@ -635,6 +699,84 @@ class Bridge:
                 return False
             self._changed()
             return True
+
+    def save_document(self, kind, document_id, indexes, lineage_id=None):
+        if kind not in ('clip', 'partidos', 'jugador') or not isinstance(document_id, str) or not isinstance(indexes, list) or len(indexes) > 100 or any(type(i) is not int for i in indexes) or len(set(indexes)) != len(indexes) or not self._begin_dialog():
+            return {'error': 'No se puede guardar el documento.'}
+        try:
+            with self._lock:
+                stored_kind, base = self._documents[document_id]
+                records = self._document_attempts.get(kind, [])
+                if stored_kind != kind or any(i < 0 or i >= len(records) for i in indexes): raise ValueError()
+                previous = base['attempts']
+                if lineage_id is not None and lineage_id != document_id:
+                    lineage_kind, lineage = self._documents[lineage_id]
+                    if lineage_kind != kind: raise ValueError()
+                    previous = lineage['attempts']
+                document = dict(base, attempts=previous + [records[i][0] for i in indexes])
+                # Refuse the whole document if any selected credential appears anywhere in it.
+                credentials = [record[1] for record in records if record[1]]
+                selected_credential = self._credential(self._selected) if self._selected else None
+                if selected_credential: credentials.append(selected_credential)
+            class Credentials:
+                def redact(self, text):
+                    for credential in credentials: text = credential.redact(text)
+                    return text
+            import webview
+            selected = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename='informe.gemini.json')
+            if not selected: return {'cancelled': True}
+            if len(selected) != 1: raise ValueError()
+            path = Path(selected[0])
+            if not path.suffix: path = path.with_suffix('.json')
+            save_archive(path, document, Credentials())
+            return {'saved': True}
+        except Exception:
+            return {'error': 'No se pudo guardar. Comprueba los datos y que el archivo no exista.'}
+        finally:
+            self._end_dialog()
+
+    def save_attempt(self, kind, index):
+        """Save only a backend-owned attempt, never a renderer-supplied path or report."""
+        if kind not in ('clip', 'partidos', 'jugador') or type(index) is not int or not self._begin_dialog():
+            return {'error': 'No se puede guardar el intento.'}
+        try:
+            with self._lock:
+                attempts = self._saved_attempts.get(kind, [])
+                if index < 0 or index >= len(attempts): raise ValueError()
+                envelope, credential = attempts[index]
+            import webview
+            selected = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename='resultado.gemini.json')
+            if not selected: return {'cancelled': True}
+            if len(selected) != 1: raise ValueError()
+            path = Path(selected[0])
+            if not path.suffix: path = path.with_suffix('.json')
+            save_archive(path, envelope, credential)
+            return {'saved': True}
+        except Exception:
+            return {'error': 'No se pudo guardar. Comprueba los datos y que el archivo no exista.'}
+        finally:
+            self._end_dialog()
+
+    def open_saved_result(self, kind):
+        if kind not in ('clip', 'partidos', 'jugador') or not self._begin_dialog():
+            return {'error': 'No se puede abrir el resultado.'}
+        try:
+            import webview
+            selected = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=('Resultados (*.json)',))
+            if not selected: return {'cancelled': True}
+            if len(selected) != 1: raise ValueError()
+            envelope = open_archive(selected[0])
+            if envelope['format'] == 'gemini-video-result':
+                doc = {'format': 'gemini-video-document', 'version': 1, 'current': {'origin': 'generated', 'report': envelope['report'], 'result': envelope}, 'attempts': []}
+            else: doc = envelope
+            token = self._register_document(kind, doc['current'], doc['attempts'])
+            self.verify_media(kind, False)
+            self.stop_media(kind)
+            return {'document': doc, 'document_id': token, 'dto': semantic_dto(doc['current']['report'])}
+        except Exception:
+            return {'error': 'No se pudo leer o validar el resultado seleccionado.'}
+        finally:
+            self._end_dialog()
 
     def save_player_card(self, report, identity):
         if not self._begin_dialog(): return {'error': 'No se puede guardar ahora.'}
