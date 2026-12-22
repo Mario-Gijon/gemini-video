@@ -47,6 +47,8 @@ class LocalMedia:
         self.fd = None
         self.name = None
         self.duration = None
+        self.mime_type = None
+        self.identity = None
         self.process = None
         self.cancelled = False
         self.status = 'Selecciona un vídeo local MP4 o MOV.'
@@ -76,6 +78,9 @@ class LocalMedia:
                     raise ValueError('Busy')
                 self._stop_player_locked()
                 old = self.fd
+                from .clip_stream import fingerprint
+                self.identity = fingerprint(fd)
+                self.mime_type = {'.mp4': 'video/mp4', '.mov': 'video/quicktime', '.m4v': 'video/x-m4v'}[Path(path).suffix.lower()]
                 self.fd, self.name, self.duration = fd, Path(path).name, duration
                 self.status, self.progress = 'Vídeo seleccionado. Verifica que corresponde al informe.', None
                 fd = None
@@ -89,7 +94,18 @@ class LocalMedia:
         with self.lock:
             if self.fd is None or self.busy:
                 raise ValueError('No available selected source')
+            from .clip_stream import fingerprint
+            if self.identity is not None and fingerprint(self.fd) != self.identity:
+                raise ValueError('Selected source changed')
             return UploadSource(os.dup(self.fd), self.name)
+
+    def unchanged(self):
+        from .clip_stream import fingerprint
+        with self.lock:
+            try:
+                return self.fd is not None and (self.identity is None or fingerprint(self.fd) == self.identity)
+            except OSError:
+                return False
 
     def state(self):
         with self.lock:
@@ -116,7 +132,7 @@ class LocalMedia:
 
     def play(self, seconds):
         with self.lock:
-            if (self.fd is None or type(seconds) not in (int, float) or not math.isfinite(seconds)
+            if (not self.unchanged() or type(seconds) not in (int, float) or not math.isfinite(seconds)
                     or not 0 <= seconds < self.duration):
                 self.player_status = 'Tiempo de reproducción no válido.'
                 return False
@@ -151,7 +167,7 @@ class LocalMedia:
 
     def start(self, output, start, end):
         with self.lock:
-            if self.busy or self.fd is None or not valid_range(start, end, self.duration):
+            if self.busy or not self.unchanged() or not valid_range(start, end, self.duration):
                 return False
             if not isinstance(output, str) or not os.path.isabs(output) or Path(output).suffix.lower() != '.mp4':
                 return False
@@ -170,7 +186,7 @@ class LocalMedia:
     def start_compilation(self, output, ranges):
         """Re-encode ordered ranges from one selected descriptor. Overlap is allowed."""
         with self.lock:
-            if (self.busy or self.fd is None or not valid_compilation(ranges, self.duration)
+            if (self.busy or not self.unchanged() or not valid_compilation(ranges, self.duration)
                 or not isinstance(output, str) or not os.path.isabs(output) or Path(output).suffix.lower() != '.mp4'):
                 return False
             self.busy, self.cancelled, self.progress = True, False, 0
@@ -302,6 +318,15 @@ class LocalMedia:
                 if self.cancelled: self.status = 'Recorte cancelado.'
                 self.process = None
                 self.busy = False
+
+    def clear(self):
+        with self.lock:
+            if self.busy:
+                self.cancel()
+            self.close()
+            self.name = self.duration = self.mime_type = self.identity = None
+            self.status = 'Selecciona un vídeo local MP4 o MOV.'
+            self.progress = None
 
     def close(self):
         with self.lock:

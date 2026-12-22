@@ -79,6 +79,10 @@ class Bridge:
         self._media = LocalMedia()
         self._media_section = None
         self._media_verified = False
+        self._clip_transport = None
+        self._clip_selection = None
+        self._clip_token = None
+        self._clip_active = False
         self._result = None
         self._report_request = None
         self._clip_result = None
@@ -100,8 +104,16 @@ class Bridge:
         self._catalog_loading = False
         self._catalog_status = ""
         self._refresh_access()
-        self._session = Session(dispatch or (demo_run if demo else live_run), self._schedule,
+        self._session = Session(dispatch or (self._demo_dispatch if demo else live_run), self._schedule,
                                 self._progress, self._done)
+
+    @staticmethod
+    def _demo_dispatch(path, prompt, options, progress):
+        result = demo_run(path, prompt, options, progress)
+        if prompt.startswith('Analiza solo el vídeo seleccionado como analista táctico de fútbol.'):
+            from .clip_fixtures import demo_clip_result
+            result = demo_clip_result(result)
+        return result
 
     def _attach(self, window):
         self._window = window
@@ -276,6 +288,11 @@ class Bridge:
                 try:
                     dto = semantic_dto(ingest_generated_result(result, request['kind'], duration_s=request['duration'], context=request['context'] or None))
                     self._clip_result = {'dto': dto, 'finish_reason': result.finish_reason, 'metrics': format_metrics(result), 'model': result.options.model, 'project': result.project_label, 'filename': request['filename'], 'cleanup_failed': result.cleanup_failed}
+                    if request['kind'] == 'clip':
+                        selection = request.get('selection')
+                        self._clip_result['selection'] = selection
+                        if selection and selection == self._clip_selection:
+                            self._media_verified = True
                 except (ReportError, ValueError, TypeError):
                     self._clip_result = {'error': 'La respuesta no cumple el contrato del informe.', 'raw': result.text, 'finish_reason': result.finish_reason, 'project': result.project_label, 'model': result.options.model, 'filename': request['filename'], 'metrics': format_metrics(result), 'cleanup_failed': result.cleanup_failed}
             if not error:
@@ -393,12 +410,87 @@ class Bridge:
     def media_state(self, kind):
         if kind not in ('clip', 'partidos', 'jugador'):
             return None
-        state = self._media.state()
-        if kind != self._media_section:
-            return {'filename': None, 'duration': None, 'busy': state['busy'],
-                    'status': 'Selecciona un vídeo para esta sección.', 'progress': None}
-        state['verified'] = self._media_verified
-        return state
+        with self._lock:
+            state = self._media.state()
+            if kind != self._media_section:
+                return {'filename': None, 'duration': None, 'busy': state['busy'],
+                        'status': 'Selecciona un vídeo para esta sección.', 'progress': None}
+            state['verified'] = self._media_verified
+            if kind == 'clip':
+                state['selection'] = self._clip_selection
+                state['preview_url'] = None
+                state['source_changed'] = not self._media.unchanged()
+                if state['source_changed']:
+                    state['status'] = 'El archivo cambió. Selecciónalo de nuevo.'
+                    state['verified'] = self._media_verified = False
+                    if self._clip_transport:
+                        self._clip_transport.revoke()
+                    return state
+                if self._clip_transport and self._clip_selection:
+                    try:
+                        state['preview_url'] = self._clip_transport.url(self._clip_token)
+                    except (ValueError, PermissionError, OSError):
+                        state['status'] = 'El archivo cambió. Selecciónalo de nuevo.'
+                        state['verified'] = self._media_verified = False
+            return state
+
+    def _select_clip_or_media(self, kind, path):
+        # Called only by native file dialogs or the GTK drag-data signal.
+        with self._lock:
+            if self._session.busy or self._media.state()['busy']:
+                raise ValueError('Busy')
+            self._media.select(path)
+            if self._clip_transport:
+                self._clip_transport.revoke()
+            self._clip_selection = self._clip_token = None
+            self._media_section = kind
+            self._media_verified = False
+            if kind == 'clip':
+                if self._clip_transport:
+                    self._clip_token = self._clip_transport.select(self._media)
+                self._clip_selection = secrets.token_urlsafe(18)
+            return self.media_state(kind)
+
+    def _native_clip_drop(self, path):
+        with self._lock:
+            if not self._clip_active or self._dialog:
+                return False
+            try:
+                self._select_clip_or_media('clip', path)
+                self._changed()
+                return True
+            except Exception:
+                self._status = 'No se pudo leer el vídeo soltado.'
+                self._changed()
+                return False
+
+    def clip_view(self, active):
+        if type(active) is not bool:
+            return False
+        with self._lock:
+            self._clip_active = active
+            if not active and self._media_section == 'clip':
+                if self._clip_transport:
+                    self._clip_transport.revoke()
+                self._clip_selection = self._clip_token = None
+                self._media.clear()
+                self._media_section = None
+                self._media_verified = False
+                self._changed()
+            return True
+
+    def clear_clip_media(self):
+        with self._lock:
+            if self._session.busy or self._dialog or self._media_section != 'clip':
+                return False
+            if self._clip_transport:
+                self._clip_transport.revoke()
+            self._clip_selection = self._clip_token = None
+            self._media.clear()
+            self._media_section = None
+            self._media_verified = False
+            self._changed()
+            return True
 
     def choose_media(self, kind):
         if kind not in ('clip', 'partidos', 'jugador') or self._media.state()['busy'] or not self._begin_dialog():
@@ -412,18 +504,16 @@ class Bridge:
                 return {'cancelled': True}
             if len(selected) != 1:
                 raise ValueError('Invalid selection')
-            self._media.select(selected[0])
-            self._media_section = kind
-            self._media_verified = False
-            return self.media_state(kind)
+            return self._select_clip_or_media(kind, selected[0])
         except Exception:
             return {'error': 'No se pudo leer el vídeo seleccionado o su duración.'}
         finally:
             self._end_dialog()
 
-    def verify_media(self, kind, verified):
+    def verify_media(self, kind, verified, selection=None):
         with self._lock:
-            if kind != self._media_section or type(verified) is not bool:
+            if (kind != self._media_section or type(verified) is not bool
+                    or kind == 'clip' and selection is not None and selection != self._clip_selection):
                 return False
             self._media_verified = verified
             return True
@@ -683,7 +773,7 @@ class Bridge:
                 source_mtime = datetime.fromtimestamp(os.fstat(source.fd).st_mtime, timezone.utc).isoformat()
             except (OSError, OverflowError, ValueError):
                 source_mtime = None
-            self._report_request = {'kind': kind, 'duration': media['duration'], 'context': context, 'filename': media['filename'], 'project': label, 'model': options.model, 'half': half, 'identity': dict(identity) if kind == 'jugador' else None, 'created_at': datetime.now(timezone.utc).isoformat(), 'source_mtime': source_mtime, 'credential': credential, 'options': effective_options(options, 'video'), 'focus': original_instruction}
+            self._report_request = {'kind': kind, 'duration': media['duration'], 'context': context, 'filename': media['filename'], 'project': label, 'model': options.model, 'half': half, 'identity': dict(identity) if kind == 'jugador' else None, 'created_at': datetime.now(timezone.utc).isoformat(), 'source_mtime': source_mtime, 'credential': credential, 'options': effective_options(options, 'video'), 'focus': original_instruction, 'selection': self._clip_selection if kind == 'clip' else None}
             self._clip_result = None
             self._report_results.pop(kind, None)
             self._phase, self._status = 'starting', 'Iniciando análisis de clip…'

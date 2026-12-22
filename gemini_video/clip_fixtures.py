@@ -53,3 +53,19 @@ def advanced_clip_fixture():
         'custom_answer_markdown': 'El pase ofrece una opción interior.',
         'limitations': ['Posiciones aproximadas y muestra parcial.'],
     }
+
+
+def advanced_clip_dto():
+    """Validated offline DTO for the fixed, invented twelve-second sample."""
+    import json
+    from types import SimpleNamespace
+    from .report import ingest_generated_result, semantic_dto
+    result = SimpleNamespace(text=json.dumps(advanced_clip_fixture(), ensure_ascii=False),
+                             partial=False, finish_reason='STOP')
+    return semantic_dto(ingest_generated_result(result, 'clip', duration_s=12))
+
+
+def demo_clip_result(result):
+    from dataclasses import replace
+    import json
+    return replace(result, text=json.dumps(advanced_clip_fixture(), ensure_ascii=False))

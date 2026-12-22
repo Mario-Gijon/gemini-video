@@ -337,11 +337,11 @@ function renderReport(section, root, state, kind) {
     const data = section.advanced_clip;
     const panel = el('div', 'report-content');
     const overview = reportCard('Lectura táctica', section.partial ? 'PARCIAL' : 'INFORME');
+    if (section.partial) overview.append(el('p', 'partial-banner', 'Respuesta parcial · La evidencia puede estar incompleta.'));
     const prose = el('div', 'report-prose');
     if (data.report_markdown) renderMarkdown(data.report_markdown, prose);
     else prose.textContent = 'Sin narrativa disponible.';
     overview.append(prose);
-    if (state.provenance) overview.append(el('p', 'chart-note', state.provenance));
     if (data.metadata?.coverage) overview.append(el('p', 'chart-note', data.metadata.coverage));
     if (data.limitations?.length) overview.append(el('p', 'limitations', data.limitations.join(' · ')));
     if (section.clip_recovery) {
@@ -532,7 +532,10 @@ function playerCard(section, state) {
   card.append(button, status); return card;
 }
 function showSection(name) {
-  if (activeSection !== name && activeSection !== 'playground') api().stop_media(reportKinds[activeSection].kind);
+  if (activeSection !== name && activeSection === 'clips') {
+    disposeClipPlayer();
+    clipViewChain = clipViewChain.then(() => api().clip_view(false)).catch(() => {});
+  } else if (activeSection !== name && activeSection !== 'playground') api().stop_media(reportKinds[activeSection].kind);
   activeSection = name;
   document.querySelectorAll('.nav').forEach(button => {
     const active = button.dataset.section === name;
@@ -543,6 +546,13 @@ function showSection(name) {
   byId('report-view').hidden = name === 'playground';
   byId('crumb').textContent = name === 'playground' ? 'Playground' : reportKinds[name].title;
   if (name === 'playground') return;
+  if (name === 'clips') {
+    if (activeSection !== name || !byId('report-view').querySelector('.clip-workspace')) {
+      clipViewChain = clipViewChain.then(() => api().clip_view(true)).catch(() => {});
+      mountClips();
+    }
+    return;
+  }
   const config = reportKinds[name];
   const state = reportState[name] || (reportState[name] = {context:'', prompt:'', dto:null, message:'', pending:false, verified:false, duration:null});
   const root = byId('report-view'); root.replaceChildren(); root.classList.toggle('half-workspace', name === 'partidos');
@@ -875,3 +885,516 @@ function drawReportBody(state, root) {
   else { const empty = el('div', 'report-empty'); empty.append(el('span', 'empty-orbit', '✦'), el('h2', '', 'Tu próxima observación empieza aquí'), el('p', '', 'Importa un informe local o abre el ejemplo para conocer esta vista.')); root.append(empty); }
 }
 document.querySelectorAll('.nav').forEach(button => button.addEventListener('click', () => showSection(button.dataset.section)));
+
+// Clips owns its player and layout. Other report workspaces keep their existing controls.
+let clipViewChain = Promise.resolve();
+let clipMount = null;
+function disposeClipPlayer() {
+  if (!clipMount) return;
+  clipMount.dispose();
+  clipMount = null;
+}
+function clipSeek(seconds, autoplay = false) {
+  const player = clipMount;
+  if (!player || !player.state.verified || typeof seconds !== 'number' ||
+      !Number.isFinite(seconds) || seconds < 0 || seconds >= player.state.duration) return false;
+  return player.seek(seconds, autoplay);
+}
+function mountClips() {
+  disposeClipPlayer();
+  const state = reportState.clips ||= {
+    context:'', prompt:'', dto:null, message:'', pending:false, verified:false,
+    duration:null, configOpen:true, extraOpen:false, attempts:[]
+  };
+  const root = byId('report-view');
+  root.classList.remove('half-workspace', 'has-report');
+  root.replaceChildren();
+  const page = el('div', 'clip-workspace');
+  page.append(el('h1', 'clip-title', 'Clips'));
+  const stage = el('section', 'clip-stage');
+  const dropZone = el('div', 'clip-drop'); dropZone.id = 'clip-drop';
+  const choose = el('button', 'primary', 'Seleccionar vídeo…');
+  const dropText = el('span', '', 'Arrastra aquí un vídeo MP4 o MOV');
+  dropZone.append(dropText, choose);
+  const playerArea = el('div', 'clip-player-area'); playerArea.hidden = true;
+  const screen = el('div', 'clip-screen');
+  const video = el('video', 'clip-video'); video.preload = 'metadata'; video.playsInline = true;
+  screen.append(video);
+  const controls = el('div', 'clip-player-controls');
+  const play = el('button', 'secondary', '▶ Reproducir');
+  const position = el('input', 'clip-position'); position.type = 'range'; position.min = '0'; position.max = '1'; position.step = '0.01'; position.value = '0'; position.setAttribute('aria-label', 'Posición del vídeo');
+  const clock = el('span', 'clip-clock', '0:00 / 0:00');
+  const volumeLabel = el('label', 'clip-volume', 'Volumen');
+  const volume = el('input'); volume.type = 'range'; volume.min = '0'; volume.max = '1'; volume.step = '0.05'; volume.value = '1'; volumeLabel.append(volume);
+  const speedLabel = el('label', 'clip-speed', 'Velocidad'); const speed = el('select');
+  for (const n of [0.5, 0.75, 1, 1.25, 1.5, 2]) speed.append(new Option(n + '×', String(n)));
+  speed.value = '1'; speedLabel.append(speed);
+  const fullscreen = el('button', 'secondary', 'Pantalla completa');
+  controls.append(play, position, clock, volumeLabel, speedLabel, fullscreen);
+  const fileInfo = el('div', 'clip-file-info');
+  const fileName = el('span', 'filename');
+  const change = el('button', 'secondary', 'Cambiar vídeo');
+  const clear = el('button', 'secondary', 'Retirar');
+  fileInfo.append(fileName, change, clear);
+  const playerStatus = el('p', 'clip-player-status'); playerStatus.setAttribute('role','status');
+  const fallback = el('button', 'secondary', 'Abrir en FFplay'); fallback.hidden = true;
+  playerArea.append(screen, controls, fileInfo, playerStatus, fallback);
+  stage.append(playerArea, dropZone);
+  page.append(stage);
+  const setup = el('div', 'clip-setup');
+  const tools = el('div', 'clip-tools-slot');
+  const saved = el('div', 'clip-saved-slot');
+  const body = el('div', 'clip-results');
+  const footer = el('div', 'clip-footer');
+  page.append(setup, saved, body, tools, footer); root.append(page);
+  let selection = null, previewUrl = null, failed = false, disposed = false, lastVerified = false;
+  let refreshPending = false, busyMedia = false;
+  const safeTime = () => Number.isFinite(video.currentTime) ? video.currentTime : 0;
+  function showClock() {
+    const duration = Number.isFinite(video.duration) ? video.duration : (state.duration || 0);
+    position.max = String(Math.max(duration, 1)); position.value = String(safeTime());
+    clock.textContent = stamp(safeTime()) + ' / ' + stamp(duration);
+    play.textContent = video.paused ? '▶ Reproducir' : 'Ⅱ Pausar';
+  }
+  async function seek(seconds, autoplay) {
+    if (failed || !previewUrl || !Number.isFinite(seconds) || seconds < 0 ||
+        seconds >= state.duration || !Number.isFinite(video.duration)) return false;
+    try {
+      video.currentTime = Math.min(seconds, Math.max(0, video.duration - .01));
+      if (autoplay) await video.play();
+      showClock(); return true;
+    } catch (_) { playerStatus.textContent = 'No se pudo mover la reproducción.'; return false; }
+  }
+  function unload() {
+    video.pause(); video.removeAttribute('src'); video.load();
+    previewUrl = null; failed = false;
+  }
+  function update(data) {
+    if (disposed || !data) return;
+    const next = data.selection || null;
+    const url = data.preview_url || null;
+    const changed = selection !== next || previewUrl !== url;
+    if (changed) {
+      unload(); selection = next; previewUrl = url;
+      controls.hidden = false; fallback.hidden = true; playerStatus.textContent = '';
+      if (url) { video.src = url; video.load(); }
+      state.verified = false;
+      clipRanges.reset();
+    }
+    state.selection = next; state.duration = data.duration || null; state.filename = data.filename || null;
+    state.sourceChanged = !!data.source_changed;
+    state.verified = !!data.verified; busyMedia = !!data.busy;
+    playerArea.hidden = !state.filename; dropZone.classList.toggle('compact-drop', !!state.filename);
+    dropText.textContent = state.filename ? 'O arrastra otro vídeo aquí' : 'Arrastra aquí un vídeo MP4 o MOV';
+    choose.hidden = !!state.filename;
+    fileName.textContent = state.filename ? state.filename + ' · ' + stamp(state.duration) : '';
+    choose.disabled = change.disabled = clear.disabled = !!state.pending || busyMedia || !!current?.busy;
+    if (data.status?.includes('archivo cambió')) {
+      playerStatus.textContent = data.status; fallback.hidden = true; controls.hidden = true;
+    }
+    if (data.synthetic && state.filename) playerStatus.textContent = 'Vista previa sintética del navegador.';
+    if (!url && state.filename && !state.sourceChanged) {
+      failed = true; controls.hidden = true; fallback.hidden = false;
+      playerStatus.textContent = 'Vista integrada no disponible. Puedes abrir el vídeo con FFplay.';
+    }
+    if (changed || lastVerified !== state.verified) { lastVerified = state.verified; drawClipResults(state, body); drawClipTools(state, tools); }
+    state.toolUpdate?.(data);
+    syncClipSetup(state);
+    showClock();
+  }
+  async function refreshMedia() {
+    if (disposed || refreshPending) return;
+    refreshPending = true;
+    try { update(await api().media_state('clip')); }
+    catch (_) { if (!disposed) playerStatus.textContent = 'No se pudo consultar el vídeo.'; }
+    finally { refreshPending = false; }
+  }
+  async function select() {
+    choose.disabled = change.disabled = true;
+    try {
+      await clipViewChain;
+      const result = await api().choose_media('clip');
+      if (result?.error) playerStatus.textContent = result.error;
+      else if (result?.cancelled) playerStatus.textContent = 'Selección cancelada.';
+      else { playerStatus.textContent = ''; update(result); }
+    } catch (_) { playerStatus.textContent = 'No se pudo seleccionar el vídeo.'; }
+    finally { choose.disabled = change.disabled = !!state.pending || busyMedia; }
+  }
+  choose.addEventListener('click', select); change.addEventListener('click', select);
+  clear.addEventListener('click', async () => {
+    try { if (await api().clear_clip_media()) await refreshMedia(); }
+    catch (_) { playerStatus.textContent = 'No se pudo retirar el vídeo.'; }
+  });
+  for (const event of ['dragenter','dragover']) dropZone.addEventListener(event, e => { e.preventDefault(); dropZone.classList.add('over'); });
+  for (const event of ['dragleave','drop']) dropZone.addEventListener(event, e => { e.preventDefault(); dropZone.classList.remove('over'); });
+  // GTK supplies the native descriptor. The browser demo consumes only a synthetic filename.
+  dropZone.addEventListener('drop', () => setTimeout(refreshMedia, 700));
+  play.addEventListener('click', async () => {
+    try { if (video.paused) await video.play(); else video.pause(); }
+    catch (_) { playerStatus.textContent = 'No se pudo reproducir el vídeo.'; }
+    showClock();
+  });
+  position.addEventListener('input', () => { if (Number.isFinite(video.duration)) video.currentTime = Number(position.value); showClock(); });
+  volume.addEventListener('input', () => { video.volume = Number(volume.value); });
+  speed.addEventListener('change', () => { video.playbackRate = Number(speed.value); });
+  fullscreen.addEventListener('click', async () => {
+    try {
+      if (document.fullscreenElement || document.webkitFullscreenElement) {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen; await exit.call(document);
+      } else {
+        const enter = playerArea.requestFullscreen || playerArea.webkitRequestFullscreen;
+        if (!enter) throw Error();
+        await enter.call(playerArea);
+      }
+    } catch (_) { playerStatus.textContent = 'Pantalla completa no disponible en este entorno.'; }
+  });
+  for (const event of ['timeupdate','durationchange','play','pause','ended','loadedmetadata']) video.addEventListener(event, showClock);
+  video.addEventListener('error', () => {
+    if (!previewUrl || disposed) return;
+    failed = true; controls.hidden = true; fallback.hidden = false;
+    playerStatus.textContent = 'Este códec no se pudo reproducir en WebKit. Puedes probar FFplay.';
+  });
+  fallback.addEventListener('click', async () => {
+    try {
+      const t = Math.min(safeTime(), Math.max(0, (state.duration || 0) - .01));
+      const ok = await api().play_media('clip', t, false);
+      playerStatus.textContent = ok ? 'FFplay iniciado. Usa sus controles en la ventana externa.' : 'No se pudo iniciar FFplay.';
+    } catch (_) { playerStatus.textContent = 'No se pudo iniciar FFplay.'; }
+  });
+  const clipRanges = {reset() { const target = tools.querySelector('.clip-range-status'); if (target) target.textContent = ''; }};
+  clipMount = {state, seek, dispose() {
+    disposed = true; clearInterval(timer); unload(); page.remove();
+  }, setRange(a, b) {
+    const start = tools.querySelector('[data-clip-start]'), end = tools.querySelector('[data-clip-end]');
+    if (start && end && state.verified && Number.isFinite(a) && Number.isFinite(b) && a >= 0 && a < b && b <= state.duration) {
+      start.value = String(a); end.value = String(b);
+      const details = tools.querySelector('details'); if (details) details.open = true;
+    }
+  }};
+  page.addEventListener('clip-refresh', refreshMedia);
+  drawClipSetup(state, setup); drawClipSaved(state, saved); drawClipResults(state, body); drawClipTools(state, tools); drawClipFooter(state, footer);
+  const timer = setInterval(() => { refreshMedia(); syncClipSetup(state); }, 800);
+  clipViewChain.then(refreshMedia);
+}
+
+function drawClipSetup(state, root) {
+  root.replaceChildren();
+  const card = el('section', 'clip-section');
+  const details = el('details', 'clip-config'); details.open = state.configOpen !== false;
+  const summary = el('summary', '', state.lastSetup ? 'Configuración · ' + state.lastSetup : 'Configuración del análisis');
+  details.append(summary);
+  const fields = el('div', 'clip-fields');
+  const field = (label, node) => { const wrap = el('label', '', label); wrap.append(node); fields.append(wrap); return wrap; };
+  const project = el('select'), model = el('select');
+  field('Proyecto', project); field('Modelo', model);
+  const inputs = {};
+  for (const [id, label] of [['mode','Procesamiento'],['thinking','Razonamiento'],['resolution','Resolución'],['fps','FPS opcionales']]) {
+    const node = el(id === 'fps' ? 'input' : 'select');
+    if (id === 'fps') { node.type = 'number'; node.min = '0.001'; node.max = '24'; node.step = 'any'; node.placeholder = 'Sin especificar'; }
+    inputs[id] = {node, wrap:field(label, node)};
+  }
+  details.append(fields);
+  details.addEventListener('toggle', () => { if (details.isConnected) state.configOpen = details.open; });
+  const extra = el('details', 'clip-extra'); extra.open = !!state.extraOpen;
+  extra.append(el('summary', '', 'Instrucciones adicionales (opcionales)'));
+  for (const [key,label,placeholder] of [['context','Contexto','Información que ayude a interpretar la secuencia…'],['prompt','Foco','Qué quieres investigar…']]) {
+    const wrap = el('label', '', label); const input = el('textarea'); input.rows = 2; input.maxLength = 20000; input.placeholder = placeholder; input.value = state[key] || '';
+    input.addEventListener('input', () => { state[key] = input.value; }); wrap.append(input); extra.append(wrap);
+  }
+  extra.addEventListener('toggle', () => { if (extra.isConnected) state.extraOpen = extra.open; });
+  const action = el('div', 'clip-action');
+  const analyze = el('button', 'primary', state.dto ? 'Analizar de nuevo' : 'Analizar clip');
+  const status = el('span', 'report-status', state.message); status.setAttribute('role','status');
+  const progress = el('progress'); progress.hidden = true;
+  action.append(analyze, progress, status); card.append(details, extra, action); root.append(card);
+  let selecting = false;
+  function choices(node, entries, value) {
+    const existing = Array.from(node.options, o => [o.value, o.textContent]);
+    if (JSON.stringify(existing) !== JSON.stringify(entries)) node.replaceChildren(...entries.map(([v,t]) => new Option(t,v)));
+    node.value = value || '';
+  }
+  function sync() {
+    if (!current) return;
+    if (!selecting) {
+      choices(project, [['','Selecciona un proyecto'], ...current.profiles.map(p => [p.id,p.name])], current.selected);
+      choices(model, current.catalog.models.map(c => [c.model,c.model]), current.catalog.selected);
+    }
+    const caps = current.catalog.models.find(c => c.model === model.value);
+    for (const [id, values, preferred] of [
+      ['mode', caps ? Object.keys(caps.modes) : [], 'AGENTIC'],
+      ['thinking', caps?.thinking_levels || [], 'HIGH'],
+      ['resolution', caps?.resolutions || [], 'HIGH']
+    ]) {
+      const item = inputs[id], old = state.clipOptions?.[id];
+      const selected = values.includes(old) ? old : values.includes(preferred) ? preferred : values[0] || '';
+      choices(item.node, values.map(v => [v,v]), selected);
+      item.wrap.hidden = !values.length;
+    }
+    const fps = inputs.fps, fpsAllowed = !!caps?.modes[inputs.mode.node.value]?.fps;
+    fps.wrap.hidden = !fpsAllowed;
+    if (document.activeElement !== fps.node) fps.node.value = state.clipOptions?.fps || '';
+    const locked = selecting || state.pending || !!current.busy;
+    project.disabled = model.disabled = locked;
+    for (const item of Object.values(inputs)) item.node.disabled = locked;
+    analyze.disabled = locked || !state.filename || state.sourceChanged || !current.configured || !caps?.video;
+    analyze.textContent = state.dto ? 'Analizar de nuevo' : 'Analizar clip';
+    progress.hidden = !state.pending;
+    if (state.pending) {
+      const elapsed = Math.max(0, Math.floor((Date.now() - state.startedAt) / 1000));
+      status.textContent = (current.status || 'Analizando…') + ' · ' + stamp(elapsed);
+    } else status.textContent = state.message || '';
+    state.setupData = () => {
+      const data = {model:model.value};
+      if (caps?.thinking_levels.length) Object.assign(data, {
+        mode:inputs.mode.node.value, thinking:inputs.thinking.node.value,
+        resolution:inputs.resolution.node.value,
+        fps:fpsAllowed && fps.node.value ? Number(fps.node.value) : null
+      });
+      return data;
+    };
+    state.checkFps = () => fps.wrap.hidden || !fps.node.value || fps.node.validity.valid && Number(fps.node.value) > 0;
+  }
+  state.syncSetup = sync;
+  for (const [node, action] of [[project, () => api().profile_action('select', project.value || null)],
+                                  [model, () => api().select_model(model.value)]]) {
+    node.addEventListener('change', async () => {
+      selecting = true;
+      try { await action(); revision = -1; await refresh(); }
+      catch (_) { state.message = 'No se pudo actualizar la configuración.'; }
+      finally { selecting = false; sync(); }
+    });
+  }
+  for (const [id, item] of Object.entries(inputs)) item.node.addEventListener(id === 'fps' ? 'input' : 'change', () => {
+    state.clipOptions = {...state.clipOptions, [id]:item.node.value};
+    if (id === 'mode' && !capsFps()) state.clipOptions.fps = '';
+    sync();
+  });
+  function capsFps() { return !!current?.catalog.models.find(c => c.model === model.value)?.modes[inputs.mode.node.value]?.fps; }
+  analyze.addEventListener('click', async () => {
+    if (analyze.disabled || !state.checkFps()) { state.message = 'Revisa los FPS opcionales.'; sync(); return; }
+    const data = state.setupData(), projectName = current.profiles.find(p => p.id === current.selected)?.name || '';
+    const selection = state.selection;
+    state.pending = true; state.startedAt = Date.now(); state.message = 'Iniciando análisis…'; sync();
+    try {
+      if (!await api().analyze_clip(state.context, state.prompt, data)) throw Error();
+      let response;
+      do { await new Promise(resolve => setTimeout(resolve, 300)); response = await api().report_result('clip'); } while (response.busy);
+      const attempt = response.result;
+      if (!attempt) throw Error();
+      (state.attempts ||= []).push({index:attempt.attempt_index, documentIndex:attempt.document_attempt_index,
+        provenance:[attempt.project, attempt.model, attempt.filename, attempt.finish_reason || 'Error'].filter(Boolean).join(' · '),
+        raw:attempt.raw || ''});
+      if (attempt.dto) {
+        state.dto = attempt.dto; state.documentId = attempt.document_id; state.rawError = '';
+        state.resultSelection = attempt.selection || selection;
+        state.provenance = ['Generación', attempt.project, attempt.model, attempt.filename, attempt.finish_reason].filter(Boolean).join(' · ');
+        state.metrics = attempt.metrics || '';
+        state.lastSetup = [projectName, data.model, data.mode, data.thinking, data.resolution, data.fps && (data.fps + ' FPS')].filter(Boolean).join(' · ');
+        state.message = attempt.finish_reason === 'MAX_TOKENS' ? 'Respuesta parcial conservada.' : 'Análisis recibido.';
+        if (attempt.finish_reason === 'STOP') { state.configOpen = false; state.extraOpen = false; }
+      } else {
+        state.message = attempt.error || 'No se pudo analizar el clip.';
+        if (attempt.raw) state.rawError = attempt.raw;
+      }
+    } catch (_) { state.message = 'No se pudo iniciar o completar el análisis.'; }
+    finally { state.pending = false; if (activeSection === 'clips' && clipMount?.state === state) refreshClipsPanels(state); }
+  });
+  sync();
+}
+function syncClipSetup(state) { state.syncSetup?.(); }
+function refreshClipsPanels(state) {
+  const page = document.querySelector('.clip-workspace'); if (!page) return;
+  drawClipSetup(state, page.querySelector('.clip-setup'));
+  drawClipSaved(state, page.querySelector('.clip-saved-slot'));
+  drawClipResults(state, page.querySelector('.clip-results'));
+  drawClipTools(state, page.querySelector('.clip-tools-slot'));
+  drawClipFooter(state, page.querySelector('.clip-footer'));
+  document.querySelector('.clip-workspace')?.dispatchEvent(new Event('clip-refresh'));
+}
+
+function drawClipSaved(state, root) {
+  root.replaceChildren();
+  const details = el('details', 'clip-saved'); details.append(el('summary', '', 'Abrir análisis guardado o importar informe'));
+  const actions = el('div', 'toolbar-buttons'); const status = el('span', 'report-status'); status.setAttribute('role','status');
+  for (const [label, method] of [['Abrir análisis guardado','open_saved_result'], ['Importar informe','choose_report']]) {
+    const button = el('button', 'secondary', label);
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        const result = await api()[method]('clip');
+        if (result?.error) { status.textContent = result.error; return; }
+        if (result?.cancelled) { status.textContent = 'Apertura cancelada.'; return; }
+        const dto = result?.dto || result;
+        if (!dto?.report?.sections?.length || dto.report.sections[0].kind !== 'clip') throw Error();
+        await api().verify_media('clip', false);
+        state.dto = dto; state.documentId = result.document_id || dto.document_id;
+        state.lineageId = result.document ? result.document_id : null;
+        state.attempts = []; state.loadedAttempts = result.document?.attempts || [];
+        state.resultSelection = null; state.verified = false; state.rawError = ''; state.lastSetup = '';
+        const provenance = result.document?.current?.result?.provenance;
+        const meta = provenance?.metadata;
+        state.provenance = meta ? ['Archivo abierto', provenance.source_basename, meta.project, meta.options?.model, meta.finish_reason].filter(Boolean).join(' · ') : 'Informe local importado';
+        state.metrics = meta ? JSON.stringify({usage:meta.usage, seconds:meta.seconds, cost_estimate:meta.cost_estimate}, null, 2) : '';
+        state.configOpen = false; state.extraOpen = false; state.message = 'Informe abierto.';
+        refreshClipsPanels(state);
+      } catch (_) { status.textContent = 'No se pudo abrir el informe.'; }
+      finally { button.disabled = false; }
+    });
+    actions.append(button);
+  }
+  details.append(actions, status);
+  if (state.loadedAttempts?.length) {
+    const history = el('details'); history.append(el('summary', '', 'Intentos del archivo'));
+    for (const [index, attempt] of state.loadedAttempts.entries()) {
+      const row = el('details'); row.append(el('summary', '', 'Intento ' + (index + 1)), el('pre', 'report-prose', JSON.stringify(attempt, null, 2))); history.append(row);
+    }
+    details.append(history);
+  }
+  root.append(details);
+}
+
+function drawClipResults(state, root) {
+  if (!root) return;
+  root.replaceChildren();
+  if (!state.dto?.report?.sections?.length) return;
+  const section = state.dto.report.sections[0];
+  const heading = el('h2', 'clip-results-title', 'Resultado'); root.append(heading);
+  if (state.provenance) root.append(el('p', 'chart-note', state.provenance));
+  if (section.advanced_clip) {
+    renderReport(section, root, state, 'clip');
+  } else {
+    const card = reportCard('Lectura del clip', section.partial ? 'PARCIAL' : 'INFORME');
+    if (section.partial) card.append(el('p', 'partial-banner', 'Respuesta parcial · La evidencia puede estar incompleta.'));
+    const prose = el('div', 'report-prose');
+    if (section.narrative?.length) for (const item of section.narrative) prose.append(el('p', '', item.text));
+    else if (section.source_text) renderMarkdown(section.source_text, prose);
+    card.append(prose);
+    if (section.limitations?.length) card.append(el('p', 'limitations', section.limitations.join(' · ')));
+    const raw = el('details'); raw.append(el('summary', '', 'Respuesta original'), el('pre', 'report-prose', section.source_text || '')); card.append(raw);
+    root.append(card);
+  }
+  if (state.filename) {
+    const label = el('label', 'media-verify clip-verify'); const check = el('input'); check.type = 'checkbox'; check.checked = !!state.verified;
+    label.append(check, document.createTextNode(' He comprobado que este vídeo corresponde al informe'));
+    check.addEventListener('change', async () => {
+      const wanted = check.checked;
+      try {
+        const ok = await api().verify_media('clip', wanted, state.selection);
+        state.verified = !!ok && wanted; check.checked = state.verified;
+        drawClipResults(state, root);
+      } catch (_) { check.checked = false; state.verified = false; }
+    });
+    root.append(label);
+  }
+  const advanced = section.advanced_clip;
+  const events = advanced?.events || section.events || [];
+  if (events.length) {
+    const timeline = reportCard('Línea de tiempo', 'SEGUNDOS DEL ARCHIVO');
+    const types = new Map((advanced?.event_types || []).map(x => [x.id, x.label]));
+    const list = el('div', 'clip-timeline');
+    for (const event of [...events].sort((a,b) => a.time_s-b.time_s)) {
+      const row = el('div', 'clip-event');
+      const jump = el('button', 'secondary clip-jump', stamp(event.time_s));
+      jump.title = 'Ir a este momento del vídeo'; jump.disabled = !state.verified || event.time_s >= state.duration;
+      jump.addEventListener('click', () => clipSeek(event.time_s));
+      const text = el('div', 'clip-event-text');
+      text.append(el('strong', '', event.type || types.get(event.type_id) || 'Evento'));
+      if (event.description) text.append(el('p', '', event.description));
+      row.append(jump, text);
+      if (Number.isFinite(event.end_s) && event.end_s > event.time_s) {
+        const range = el('button', 'secondary', 'Recortar');
+        range.disabled = !state.verified || event.end_s > state.duration;
+        range.addEventListener('click', () => { clipSeek(event.time_s); clipMount?.setRange(event.time_s, event.end_s); });
+        row.append(range);
+      }
+      list.append(row);
+    }
+    timeline.append(list); root.append(timeline);
+  }
+  const structured = el('details', 'clip-structured'); structured.append(el('summary', '', 'Datos estructurados del informe'),
+    el('pre', 'report-prose', JSON.stringify(advanced || section, null, 2))); root.append(structured);
+}
+
+function drawClipTools(state, root) {
+  if (!root) return;
+  root.replaceChildren();
+  const details = el('details', 'clip-tools'); details.open = !!state.toolsOpen;
+  details.append(el('summary', '', 'Recortes y compilación'));
+  details.addEventListener('toggle', () => { if (details.isConnected) state.toolsOpen = details.open; });
+  const fields = el('div', 'clip-fields');
+  function number(label, attr) {
+    const wrap = el('label', '', label), input = el('input'); input.type = 'number'; input.min = '0'; input.step = '0.001';
+    if (state.duration) input.max = state.duration;
+    input.setAttribute(attr, ''); wrap.append(input); fields.append(wrap); return input;
+  }
+  const start = number('Inicio (s)', 'data-clip-start'), end = number('Fin (s)', 'data-clip-end');
+  const buttons = el('div', 'toolbar-buttons');
+  const trim = el('button', 'secondary', 'Guardar recorte MP4');
+  const add = el('button', 'secondary', 'Añadir intervalo');
+  const compile = el('button', 'secondary', 'Guardar compilación MP4');
+  const cancel = el('button', 'secondary', 'Cancelar operación');
+  const progress = el('progress'); progress.max = 1; progress.hidden = true;
+  const status = el('p', 'clip-range-status'); status.setAttribute('role','status');
+  const list = el('ol', 'clip-ranges'); let ranges = [];
+  function draw() {
+    list.replaceChildren();
+    ranges.forEach((range, index) => {
+      const row = el('li', '', range[0] + '–' + range[1] + ' s ');
+      const remove = el('button', 'secondary', 'Quitar'); remove.addEventListener('click', () => { ranges.splice(index, 1); draw(); });
+      row.append(remove); list.append(row);
+    });
+  }
+  function valid() {
+    const a = Number(start.value), b = Number(end.value);
+    return start.value && end.value && Number.isFinite(a) && Number.isFinite(b) && a >= 0 && a < b && b <= state.duration ? [a,b] : null;
+  }
+  async function operate(method, ...args) {
+    try {
+      const result = await api()[method]('clip', ...args);
+      status.textContent = result.error || (result.cancelled ? 'Guardado cancelado.' : result.started ? 'Preparando archivo…' : 'No se pudo iniciar la operación.');
+    } catch (_) { status.textContent = 'No se pudo iniciar la operación.'; }
+  }
+  trim.addEventListener('click', () => { const r = valid(); if (r) operate('trim_media', ...r); else status.textContent = 'Revisa el inicio y el fin.'; });
+  add.addEventListener('click', () => {
+    const r = valid();
+    if (!r || ranges.length >= 20 || ranges.reduce((n,x) => n+x[1]-x[0], r[1]-r[0]) > 3600) { status.textContent = 'Intervalo no válido o límite alcanzado.'; return; }
+    ranges.push(r); draw(); status.textContent = 'Intervalo añadido.';
+  });
+  compile.addEventListener('click', () => { if (!ranges.length) status.textContent = 'Añade intervalos de este vídeo.'; else operate('compile_media', ranges); });
+  cancel.addEventListener('click', () => api().cancel_trim('clip'));
+  buttons.append(trim, add, compile, cancel); details.append(fields, buttons, list, progress, status); root.append(details);
+  state.toolUpdate = data => {
+    if (!root.isConnected) return;
+    const busy = !!data?.busy;
+    trim.disabled = add.disabled = compile.disabled = !state.filename || state.sourceChanged || busy || state.pending;
+    cancel.disabled = !busy; progress.hidden = !busy;
+    if (busy) {
+      if (Number.isFinite(data.progress)) progress.value = data.progress; else progress.removeAttribute('value');
+      status.textContent = data.status || 'Procesando…';
+    } else if (status.dataset.wasBusy === 'true') status.textContent = data.status || '';
+    status.dataset.wasBusy = String(busy);
+  };
+  state.toolUpdate({busy:false});
+}
+
+function drawClipFooter(state, root) {
+  root.replaceChildren();
+  if (!state.dto && !state.attempts?.length) return;
+  if (state.metrics) {
+    const metrics = el('details', 'clip-metrics'); metrics.append(el('summary', '', 'Uso, coste y tiempos'), el('pre', 'report-prose', state.metrics)); root.append(metrics);
+  }
+  if (state.documentId) {
+    const save = el('button', 'secondary', 'Guardar informe e intentos…');
+    const status = el('span', 'report-status'); status.setAttribute('role','status');
+    save.addEventListener('click', async () => {
+      save.disabled = true;
+      try {
+        const indexes = (state.attempts || []).map(a => a.documentIndex).filter(Number.isInteger);
+        const result = await api().save_document('clip', state.documentId, indexes, state.lineageId || null);
+        status.textContent = result.saved ? 'Informe guardado.' : result.cancelled ? 'Guardado cancelado.' : result.error;
+      } catch (_) { status.textContent = 'No se pudo guardar.'; }
+      finally { save.disabled = false; }
+    });
+    root.append(save, status);
+  }
+}

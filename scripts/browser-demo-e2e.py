@@ -87,7 +87,7 @@ def main(capture=False):
                 page.route('**/*', route_handler)
                 page.goto(origin, wait_until='load')
                 page.locator('#choose').wait_for()
-                page.locator('input[type=file]').set_input_files({'name': 'fixture-sintetico.mp4', 'mimeType': 'video/mp4', 'buffer': b'synthetic-not-video'})
+                page.locator('#demo-playground-input').set_input_files({'name': 'fixture-sintetico.mp4', 'mimeType': 'video/mp4', 'buffer': b'synthetic-not-video'})
                 page.locator('#filename').get_by_text('fixture-sintetico.mp4').wait_for()
                 page.locator('#settings').click()
                 assert page.locator('#key-label').is_hidden()
@@ -99,7 +99,7 @@ def main(capture=False):
                 page.wait_for_function("() => current && current.selected === document.querySelector('#project').value && !!current.selected")
                 page.reload()
                 page.wait_for_function("document.querySelector('#project').value !== ''")
-                page.locator('input[type=file]').set_input_files({'name': 'fixture-sintetico.mp4', 'mimeType': 'video/mp4', 'buffer': b'synthetic-not-video'})
+                page.locator('#demo-playground-input').set_input_files({'name': 'fixture-sintetico.mp4', 'mimeType': 'video/mp4', 'buffer': b'synthetic-not-video'})
                 page.locator('#filename').get_by_text('fixture-sintetico.mp4').wait_for()
                 page.locator('#mode').select_option('STATIC')
                 page.locator('#fps').fill('2')
@@ -141,7 +141,7 @@ def main(capture=False):
                     else:
                         page.get_by_text('No se pudo completar el análisis.', exact=True).wait_for(timeout=10000)
                 page.locator('#scenario').select_option('success')
-                page.locator('input[type=file]').set_input_files({'name': 'fixture-sintetico.mp4', 'mimeType': 'video/mp4', 'buffer': b'synthetic-not-video'})
+                page.locator('#demo-playground-input').set_input_files({'name': 'fixture-sintetico.mp4', 'mimeType': 'video/mp4', 'buffer': b'synthetic-not-video'})
                 page.locator('#filename').get_by_text('fixture-sintetico.mp4').wait_for()
                 assert page.locator('#input-kind').inner_text() == 'Entrada de vídeo'
                 assert page.locator('#mode').input_value() == 'STATIC'

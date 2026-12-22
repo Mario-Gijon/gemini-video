@@ -78,28 +78,28 @@ def checks(window, bridge):
                         dialog.response(Gtk.ResponseType.OK); return False
                 return True
             GLib.timeout_add(200, choose)
-            js("document.querySelector('.media-panel button').click(); true")
-            wait(lambda: js("document.querySelector('.media-name').textContent.includes('synthetic.mp4')"))
+            js("document.querySelector('#clip-drop button').click(); true")
+            wait(lambda: js("document.querySelector('.clip-file-info .filename').textContent.includes('synthetic.mp4')"))
             assert not calls
-            js("document.querySelectorAll('.context-grid textarea')[1].value='Foco sintético'; document.querySelectorAll('.context-grid textarea')[1].dispatchEvent(new Event('input')); true")
-            wait(lambda: js("!document.querySelector('.clip-generation button').disabled"))
-            js("document.querySelector('.clip-generation button').click(); true")
+            js("document.querySelectorAll('.clip-extra textarea')[1].value='Foco sintético'; document.querySelectorAll('.clip-extra textarea')[1].dispatchEvent(new Event('input')); true")
+            wait(lambda: js("!document.querySelector('.clip-action button').disabled"))
+            js("document.querySelector('.clip-action button').click(); true")
             wait(lambda: js("reportState.clips.dto && !reportState.clips.pending"))
             assert len(calls) == 1
             payload = calls[0][1].split('<user_data_json>\n')[1].split('\n</user_data_json>')[0]
             assert json.loads(payload)['focus'] == 'Foco sintético'
-            assert js("document.querySelector('.report-body').textContent.includes('Lectura')")
-            assert js("!window.pwned && !document.querySelector('.report-body script') && !document.querySelector('.report-body img')")
-            assert js("document.querySelector('.report-body').textContent.includes('Respuesta al foco')")
+            assert js("document.querySelector('.clip-results').textContent.includes('Lectura')")
+            assert js("!window.pwned && !document.querySelector('.clip-results script') && !document.querySelector('.clip-results img')")
+            assert js("document.querySelector('.clip-results').textContent.includes('Respuesta al foco')")
             for reason in ('MAX_TOKENS', 'ERROR'):
                 scenario[0] = reason
-                wait(lambda: js("!document.querySelector('.clip-generation button').disabled"))
-                js("document.querySelector('.clip-generation button').click(); true")
+                wait(lambda: js("!document.querySelector('.clip-action button').disabled"))
+                js("document.querySelector('.clip-action button').click(); true")
                 wait(lambda: js("!reportState.clips.pending"))
                 assert len(calls) == ('STOP','MAX_TOKENS','ERROR').index(reason) + 1
                 if reason == 'MAX_TOKENS':
                     assert bridge._report_results['clip']['dto']['report']['sections'][0]['clip_recovery']['events'] == 'partial'
-                    assert js("document.querySelector('.report-body').textContent.includes('referencia no disponible')")
+                    assert js("document.querySelector('.clip-results').textContent.includes('referencia no disponible')")
             print('PASS default entrypoint, native chooser, safe Markdown, STOP/MAX_TOKENS/error, 3 dispatches', flush=True)
             ok.append(True)
     except Exception: traceback.print_exc()
@@ -109,10 +109,10 @@ def checks(window, bridge):
         from webview.platforms.gtk import BrowserView
         def finish_window():
             native = BrowserView.instances.get(window.uid)
-            if native: native.window.destroy()
+            if native and native.close_window(): return True
             return False
         bridge._media.close()
-        GLib.idle_add(finish_window)
+        GLib.timeout_add(200, finish_window)
 
 
 original_run = webview_app.run

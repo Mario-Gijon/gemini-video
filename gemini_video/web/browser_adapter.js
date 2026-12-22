@@ -6,11 +6,30 @@
     if (!response.ok) throw new Error('Demo request failed');
     return response.json();
   };
-  let input, scenario, catalogScenario;
+  let input, clipInput, scenario, catalogScenario, clipResolve, clipSelection, clipFilename, pendingKind;
   const documents = new Map(), documentAttempts = {};
   const register = (kind, current, previous = []) => { const id = crypto.randomUUID(); documents.set(id, {kind, current, attempts:previous}); return id; };
   let selectedKind = null, clipSelected = false, clipVerified = false, clipResult = null, clipBusy = false, reportResults = {}, attempts = {};
   const select = file => request('select', {name: file ? file.name : '', type: file ? file.type : ''});
+  function selectClip(file) {
+    if (!file) return {cancelled:true};
+    if (!/\.(mp4|mov|m4v)$/i.test(file.name)) return {error:'Selecciona un vídeo MP4 o MOV.'};
+    selectedKind = 'clip'; clipSelected = true; clipVerified = false;
+    clipSelection = crypto.randomUUID(); clipFilename = file.name;
+    return clipMediaState();
+  }
+  function clipMediaState() {
+    return {filename:selectedKind === 'clip' && clipSelected ? clipFilename : null,
+      duration:selectedKind === 'clip' && clipSelected ? 12 : null,
+      selection:selectedKind === 'clip' && clipSelected ? clipSelection : null,
+      preview_url:selectedKind === 'clip' && clipSelected ? '/synthetic-clip' : null,
+      verified:selectedKind === 'clip' && clipVerified, busy:false, synthetic:true,
+      status:'Vista previa sintética del navegador.'};
+  }
+  function chooseClip() {
+    if (clipBusy) return Promise.resolve({error:'Análisis en curso.'});
+    return new Promise(resolve => { clipResolve = resolve; clipInput.click(); });
+  }
   const download = (name, content, type) => {
     const url = URL.createObjectURL(new Blob([content], {type}));
     const link = document.createElement('a');
@@ -19,24 +38,27 @@
   };
   window.pywebview = {api: {
     state: () => request('state'),
-    media_state: kind => Promise.resolve({filename: kind === selectedKind && clipSelected ? 'video-sintetico.mp4' : null, duration: clipSelected && kind === selectedKind ? (kind === 'partidos' ? 2700 : 180) : null, verified: kind === selectedKind && clipVerified, busy: false, status: 'Vídeo sintético simulado; reproducción y recorte disponibles en escritorio.'}),
-    choose_media: kind => { if (clipBusy) return Promise.resolve({error:'Análisis en curso.'}); if (!['clip', 'partidos', 'jugador'].includes(kind)) return Promise.resolve({error:'Disponible solo en escritorio.'}); selectedKind = kind; clipSelected = true; clipVerified = false; return window.pywebview.api.media_state(kind); },
-    verify_media: (kind, value) => { clipVerified = kind === selectedKind && clipSelected && value; return Promise.resolve(kind === selectedKind && clipSelected); },
+    clip_view: active => { if (!active && selectedKind === 'clip') { selectedKind = null; clipSelected = clipVerified = false; clipSelection = clipFilename = null; } return Promise.resolve(true); },
+    clear_clip_media: () => { if (selectedKind !== 'clip' || clipBusy) return Promise.resolve(false); selectedKind = null; clipSelected = clipVerified = false; clipSelection = clipFilename = null; return Promise.resolve(true); },
+    media_state: kind => kind === 'clip' ? Promise.resolve(clipMediaState()) : Promise.resolve({filename: kind === selectedKind && clipSelected ? 'video-sintetico.mp4' : null, duration: clipSelected && kind === selectedKind ? (kind === 'partidos' ? 2700 : 180) : null, verified: kind === selectedKind && clipVerified, busy: false, status: 'Vídeo sintético simulado; reproducción y recorte disponibles en escritorio.'}),
+    choose_media: kind => { if (kind === 'clip') return chooseClip(); if (clipBusy) return Promise.resolve({error:'Análisis en curso.'}); if (!['clip', 'partidos', 'jugador'].includes(kind)) return Promise.resolve({error:'Disponible solo en escritorio.'}); selectedKind = kind; clipSelected = true; clipVerified = false; return window.pywebview.api.media_state(kind); },
+    verify_media: (kind, value, selection) => { if (kind === 'clip' && selection != null && selection !== clipSelection) return Promise.resolve(false); clipVerified = kind === selectedKind && clipSelected && value; return Promise.resolve(kind === selectedKind && clipSelected); },
     analyze_clip: (context, instruction, options) => window.pywebview.api.analyze_report('clip', context, instruction, options),
     analyze_report: async (kind, context, instruction, options, half, identity) => {
       if (!clipSelected || selectedKind !== kind || clipBusy || (kind === 'partidos' && !['first', 'second'].includes(half)) || (kind === 'jugador' && !identity?.name.trim())) return false;
-      clipBusy = true; clipResult = null; delete reportResults[kind];
+      clipBusy = true; pendingKind = kind; const selection = clipSelection; clipResult = null; delete reportResults[kind];
       const chosen = scenario.value;
       setTimeout(async () => {
         if (chosen === 'error') clipResult = {error:'Error sintético de generación.', project:'Proyecto sintético', model:options.model, filename:'video-sintetico.mp4'};
         else if (chosen === 'partial') clipResult = {dto: {report: {version:1, sections:[{id:'synthetic-partial', kind, partial:true, source_text:'Respuesta sintética truncada: {', limitations:['Respuesta incompleta.']}]}, by_id:{}}, finish_reason:'MAX_TOKENS', model:options.model, project:'Proyecto sintético', filename:'video-sintetico.mp4'};
         else {
-          const dto = await request('report-fixture', {kind});
+          const dto = kind === 'clip' ? await request('clip-fixture') : await request('report-fixture', {kind});
           if (kind === 'partidos' && half === 'second') {
             dto.report.sections[0].context = 'Ejemplo sintético · Segunda mitad seleccionada; equipos y acciones inventados.';
             dto.report.sections[0].events.forEach(event => delete event.game_clock);
           }
-          clipResult = {dto, finish_reason:'STOP', model:options.model, project:'Proyecto sintético', filename:'video-sintetico.mp4'};
+          clipResult = {dto, finish_reason:'STOP', model:options.model, project:'Proyecto sintético', filename:kind === 'clip' ? clipFilename : 'video-sintetico.mp4', selection:kind === 'clip' ? selection : null};
+          if (kind === 'clip' && selection === clipSelection) clipVerified = true;
         }
         if (clipResult.dto) {
           try {
@@ -61,7 +83,7 @@
       return true;
     },
     clip_result: () => Promise.resolve({busy:clipBusy, result:clipResult}),
-    report_result: kind => Promise.resolve({busy:clipBusy && selectedKind === kind, result:reportResults[kind]}),
+    report_result: kind => Promise.resolve({busy:clipBusy && pendingKind === kind, result:reportResults[kind]}),
     play_media: () => Promise.resolve(false),
     stop_media: () => Promise.resolve(false),
     compile_media: () => Promise.resolve({error: 'Demostración sintética: compilación disponible solo en escritorio.'}),
@@ -87,8 +109,19 @@
     profile_action: (action, id, name) => request('profile', {action, id, name})
   }};
   window.addEventListener('DOMContentLoaded', () => {
-    input = document.createElement('input'); input.type = 'file'; input.accept = 'video/*,.mkv,.avi,.wmv,.flv,.3gp'; input.hidden = true;
+    input = document.createElement('input'); input.id = 'demo-playground-input'; input.type = 'file'; input.accept = 'video/*,.mkv,.avi,.wmv,.flv,.3gp'; input.hidden = true;
     document.body.append(input);
+    clipInput = document.createElement('input'); clipInput.id = 'clip-demo-input'; clipInput.type = 'file'; clipInput.accept = '.mp4,.mov,.m4v'; clipInput.hidden = true;
+    document.body.append(clipInput);
+    clipInput.addEventListener('change', () => {
+      const result = selectClip(clipInput.files[0]); clipInput.value = '';
+      if (clipResolve) { clipResolve(result); clipResolve = null; }
+    });
+    clipInput.addEventListener('cancel', () => { if (clipResolve) { clipResolve({cancelled:true}); clipResolve = null; } });
+    document.addEventListener('drop', event => {
+      if (!event.target.closest('#clip-drop')) return;
+      if (event.dataTransfer.files.length === 1) selectClip(event.dataTransfer.files[0]);
+    }, true);
     input.addEventListener('change', async () => { await select(input.files[0]); input.value = ''; });
     const label = document.createElement('label'); label.textContent = 'Escenario sintético';
     scenario = document.createElement('select'); scenario.id = 'scenario';

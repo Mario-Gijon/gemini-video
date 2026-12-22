@@ -4,6 +4,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json
 import re
+import subprocess
+import tempfile
+import threading
 
 from .export import metadata
 from .session import demo_run
@@ -26,6 +29,9 @@ class DemoBridge(Bridge):
             raise WorkerError('worker_failed')
         if self._scenario == 'partial':
             return replace(result, text='## Respuesta parcial simulada\n\n<script>window.syntheticAttack=1</script>\n\n[enlace](https://example.invalid) ![imagen](https://example.invalid/a)\n', finish_reason='MAX_TOKENS', partial=True)
+        if prompt.startswith('Analiza solo el vídeo seleccionado como analista táctico de fútbol.'):
+            from .clip_fixtures import demo_clip_result
+            result = demo_clip_result(result)
         return result
 
     def profile_action(self, action, ident=None, name=None):
@@ -85,7 +91,7 @@ class DemoBridge(Bridge):
 
 def browser_document():
     doc = html_document()
-    doc = doc.replace("connect-src 'none'", "connect-src 'self'")
+    doc = doc.replace("connect-src 'none'", "connect-src 'self'; media-src 'self'")
     doc = doc.replace("script-src 'unsafe-eval'", "script-src 'self'")
     return doc.replace('<script>', '<script src="/adapter.js"></script>\n<script>', 1).encode('utf-8')
 
@@ -94,6 +100,19 @@ def make_server():
     bridge = DemoBridge()
     adapter = (Path(__file__).parent / 'web' / 'browser_adapter.js').read_bytes()
     document = browser_document()
+    fixture_dir = tempfile.TemporaryDirectory(prefix='gv-demo-clip-')
+    fixture_lock = threading.Lock()
+    fixture_path = Path(fixture_dir.name) / 'synthetic.mp4'
+
+    def sample_video():
+        with fixture_lock:
+            if not fixture_path.exists():
+                subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                    'testsrc2=size=320x180:rate=15:duration=12', '-c:v', 'libx264',
+                    '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+                    str(fixture_path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=30, check=True)
+            return fixture_path
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -128,6 +147,32 @@ def make_server():
                 return self.reply(403)
             if self.path == '/':
                 return self.reply(200, document, 'text/html; charset=utf-8')
+            if self.path == '/synthetic-clip':
+                from .clip_stream import byte_range, CHUNK
+                try:
+                    path = sample_video()
+                    size = path.stat().st_size
+                    start, end = byte_range(self.headers.get('Range'), size)
+                except (ValueError, OSError, subprocess.SubprocessError):
+                    return self.reply(416)
+                self.send_response(206 if self.headers.get('Range') else 200)
+                self.send_header('Content-Type', 'video/mp4')
+                self.send_header('Content-Length', str(end-start+1))
+                self.send_header('Accept-Ranges', 'bytes')
+                self.send_header('Cache-Control', 'no-store')
+                if self.headers.get('Range'):
+                    self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, size))
+                self.end_headers()
+                try:
+                    with path.open('rb') as stream:
+                        stream.seek(start)
+                        while start <= end:
+                            data = stream.read(min(CHUNK, end-start+1))
+                            if not data: break
+                            self.wfile.write(data); start += len(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
             if self.path == '/adapter.js':
                 return self.reply(200, adapter, 'text/javascript; charset=utf-8')
             return self.reply(404)
@@ -136,7 +181,7 @@ def make_server():
             if not self.safe_request(post=True):
                 return self.reply(403)
             if self.path not in ('/api/state', '/api/select', '/api/remove-video', '/api/analyze', '/api/export', '/api/profile',
-                                 '/api/models', '/api/model', '/api/report-fixture', '/api/player-card', '/api/mock-archive', '/api/validate-archive', '/api/import-report'):
+                                 '/api/models', '/api/model', '/api/clip-fixture', '/api/report-fixture', '/api/player-card', '/api/mock-archive', '/api/validate-archive', '/api/import-report'):
                 return self.reply(404)
             try:
                 if self.headers.get_all('Content-Length') is None or len(self.headers.get_all('Content-Length')) != 1 or self.headers.get('Transfer-Encoding'):
@@ -159,6 +204,9 @@ def make_server():
                     result = bridge.profile_action(payload['action'], payload['id'], payload['name'])
                 elif self.path == '/api/models' and set(payload) == {'scenario'}:
                     result = bridge.update_models(payload['scenario'])
+                elif self.path == '/api/clip-fixture' and not payload:
+                    from .clip_fixtures import advanced_clip_dto
+                    result = advanced_clip_dto()
                 elif self.path == '/api/report-fixture' and set(payload) == {'kind'}:
                     result = bridge.report_fixture(payload['kind'])
                 elif self.path == '/api/player-card' and set(payload) == {'report', 'identity'}:
@@ -191,7 +239,12 @@ def make_server():
                 return self.reply(400)
             return self.reply(200, json.dumps(result, ensure_ascii=False, allow_nan=False).encode(), 'application/json; charset=utf-8')
 
-    return ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    class DemoServer(ThreadingHTTPServer):
+        def server_close(self):
+            super().server_close()
+            fixture_dir.cleanup()
+
+    return DemoServer(('127.0.0.1', 0), Handler)
 
 
 def run():

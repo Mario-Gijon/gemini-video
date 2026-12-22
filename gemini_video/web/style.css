@@ -204,3 +204,53 @@ body { background: radial-gradient(ellipse at 90% 0%, #21182f 0, transparent 38%
 .player-card-note { font-size: 13px; line-height: 1.5; opacity: .85; }
 .player-card p { color: #e3eee7; }
 .player-card p.player-card-meta { color: #c4eea4; }
+
+/* Clips uses the available workspace width at every breakpoint. */
+.clip-workspace { display:grid; gap:14px; min-width:0; }
+.clip-workspace > * { min-width:0; }
+.clip-title { font-size:clamp(28px, 3.5vw, 42px); margin:0; }
+.clip-stage, .clip-section, .clip-saved, .clip-tools, .clip-structured, .clip-metrics {
+  min-width:0; border:1px solid var(--line); border-radius:14px; background:#1b1927; padding:16px;
+}
+.clip-drop { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px;
+  min-height:150px; border:1px dashed #66557f; border-radius:10px; color:var(--muted); text-align:center; }
+.clip-drop.over { border-color:var(--accent); background:#302540; }
+.clip-drop.compact-drop { min-height:42px; margin-top:12px; font-size:12px; }
+.clip-screen { overflow:hidden; background:#08080b; border-radius:10px; display:grid; place-items:center; }
+.clip-video { display:block; width:100%; max-height:65vh; aspect-ratio:16/9; object-fit:contain; }
+.clip-player-controls, .clip-file-info, .clip-action, .clip-event, .clip-footer { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.clip-player-controls { margin-top:12px; }
+.clip-position { flex:1 1 130px; min-width:70px; padding:0; }
+.clip-clock { font-variant-numeric:tabular-nums; color:var(--muted); font-size:12px; }
+.clip-volume { width:95px; } .clip-volume input { padding:0; }
+.clip-speed { width:83px; } .clip-speed select { padding:6px; }
+.clip-file-info { margin-top:10px; } .clip-file-info .filename { flex:1 1 120px; }
+.clip-player-status, .clip-range-status { font-size:12px; margin-top:8px; overflow-wrap:anywhere; }
+.clip-player-area:fullscreen, .clip-player-area:-webkit-full-screen { background:#08080b; padding:16px; overflow:auto; }
+.clip-player-area:fullscreen .clip-video, .clip-player-area:-webkit-full-screen .clip-video { max-height:75vh; }
+.clip-workspace summary { cursor:pointer; font-weight:650; color:#ded4f0; overflow-wrap:anywhere; }
+.clip-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); gap:12px; margin:14px 0; }
+.clip-extra { margin-top:12px; }
+.clip-extra label { margin-top:12px; }
+.clip-extra textarea { min-height:65px; }
+.clip-action { margin-top:14px; }
+.clip-action progress { width:90px; }
+.clip-action .report-status { margin:0; }
+.clip-saved .toolbar-buttons, .clip-tools .toolbar-buttons { margin-top:12px; }
+.clip-results { display:grid; gap:12px; min-width:0; }
+.clip-results-title { font-size:24px; }
+.clip-results .report-card { width:100%; }
+.clip-results .report-content { gap:12px; }
+.clip-verify { margin:0; }
+.clip-event { border-top:1px solid var(--line); padding:10px 0; align-items:flex-start; }
+.clip-event-text { flex:1 1 130px; min-width:0; }
+.clip-event-text p { font-size:13px; overflow-wrap:anywhere; }
+.clip-jump { font-variant-numeric:tabular-nums; }
+.clip-structured pre, .clip-metrics pre { margin-top:12px; max-height:30rem; overflow:auto; }
+.clip-footer:empty, .clip-results:empty { display:none; }
+.clip-footer .clip-metrics { flex:1 1 100%; }
+@media (max-width:560px) {
+  .clip-stage, .clip-section, .clip-saved, .clip-tools, .clip-structured, .clip-metrics { padding:12px; }
+  .clip-player-controls { gap:7px; }
+  .clip-position { order:-1; flex-basis:100%; }
+}
