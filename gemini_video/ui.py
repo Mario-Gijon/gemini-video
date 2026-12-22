@@ -15,7 +15,7 @@ from .options import Options, capabilities, effective_options
 from .session import Session, demo_run, live_run
 from .web_bridge import video_path
 
-from .ui_text import ERRORS, format_metrics
+from .ui_text import format_metrics, error_message
 
 
 def label(text, *, wrap=False):
@@ -355,7 +355,7 @@ class Playground(Gtk.ApplicationWindow):
         self.progressbar.set_visible(False)
         if error:
             code, cleanup = error
-            self.status.set_text(ERRORS.get(code, "No se pudo completar el análisis.")
+            self.status.set_text(error_message(error)
                                  + (" No se pudo eliminar el archivo remoto." if cleanup else ""))
             if code == "client_configuration" and not self.demo:
                 self.configured = False

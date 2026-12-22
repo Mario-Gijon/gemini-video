@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from .options import MODEL, FLASH, Options, capabilities, effective_options
 from .catalog import CatalogError, Entry, catalog_message, list_models, filter_models
 from .session import Session, demo_run, live_run
-from .ui_text import ERRORS, format_metrics
+from .ui_text import format_metrics, error_message
 from .report import import_text, ingest_generated_result, semantic_dto, ReportError, MAX_TEXT
 from .report_fixtures import fixture
 from .local_media import LocalMedia, source_digest
@@ -289,7 +289,7 @@ class Bridge:
         if request is not None:
             self._report_request = None
             if error:
-                self._clip_result = {'error': ERRORS.get(error[0], 'No se pudo completar el análisis.'), 'cleanup_failed': error[1], 'project': request['project'], 'model': request['model'], 'filename': request['filename']}
+                self._clip_result = {'error': error_message(error) + (' No se pudo eliminar el archivo remoto.' if error[1] else ''), 'error_code': error[0], 'error_stage': getattr(error, 'stage', None), 'cleanup_failed': error[1], 'project': request['project'], 'model': request['model'], 'filename': request['filename']}
             else:
                 try:
                     dto = semantic_dto(ingest_generated_result(result, request['kind'], duration_s=request['duration'], context=request['context'] or None))
@@ -300,7 +300,7 @@ class Bridge:
                         if selection and selection == self._clip_selection:
                             self._media_verified = same_source(request.get('source_identity'), self._clip_source)
                 except (ReportError, ValueError, TypeError):
-                    self._clip_result = {'error': 'La respuesta no cumple el contrato del informe.', 'raw': result.text, 'finish_reason': result.finish_reason, 'project': result.project_label, 'model': result.options.model, 'filename': request['filename'], 'metrics': format_metrics(result), 'cleanup_failed': result.cleanup_failed}
+                    self._clip_result = {'error': 'La respuesta no cumple el contrato del informe. [response_contract]', 'error_code': 'response_contract', 'error_stage': 'response', 'raw': result.text, 'finish_reason': result.finish_reason, 'project': result.project_label, 'model': result.options.model, 'filename': request['filename'], 'metrics': format_metrics(result), 'cleanup_failed': result.cleanup_failed}
             if not error:
                 try:
                     report = self._clip_result.get('dto', {}).get('report')
@@ -340,7 +340,7 @@ class Bridge:
             return
         if error:
             code, cleanup = error
-            self._status = ERRORS.get(code, "No se pudo completar el análisis.")
+            self._status = error_message(error)
             if cleanup:
                 self._status += " No se pudo eliminar el archivo remoto."
         else:

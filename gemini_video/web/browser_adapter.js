@@ -87,7 +87,8 @@
       clipBusy = true; pendingKind = kind; const selection = clipSelection; clipResult = null; delete reportResults[kind];
       const chosen = scenario.value;
       setTimeout(async () => {
-        if (chosen === 'error') clipResult = {error:'Error sintético de generación.', project:'Proyecto sintético', model:options.model, filename:'video-sintetico.mp4'};
+        if (chosen === 'unavailable') clipResult = {...await request('generation-error-fixture'), project:'Proyecto sintético', model:options.model, filename:kind === 'clip' ? clipFilename : 'video-sintetico.mp4'};
+        else if (chosen === 'error') clipResult = {error:'Error sintético de generación.', project:'Proyecto sintético', model:options.model, filename:'video-sintetico.mp4'};
         else if (chosen === 'partial') clipResult = {dto: {report: {version:1, sections:[{id:'synthetic-partial', kind, partial:true, source_text:'Respuesta sintética truncada: {', limitations:['Respuesta incompleta.']}]}, by_id:{}}, finish_reason:'MAX_TOKENS', model:options.model, project:'Proyecto sintético', filename:'video-sintetico.mp4'};
         else {
           const dto = kind === 'clip' ? await request('clip-fixture') : await request('report-fixture', {kind});
@@ -165,7 +166,7 @@
     input.addEventListener('change', async () => { await select(input.files[0]); input.value = ''; });
     const label = document.createElement('label'); label.textContent = 'Escenario sintético';
     scenario = document.createElement('select'); scenario.id = 'scenario';
-    for (const [value, text] of [['success', 'Éxito'], ['partial', 'Respuesta parcial'], ['error', 'Error']]) {
+    for (const [value, text] of [['success', 'Éxito'], ['partial', 'Respuesta parcial'], ['error', 'Error'], ['unavailable', 'Servicio temporalmente indisponible']]) {
       const option = document.createElement('option'); option.value = value; option.textContent = text; scenario.append(option);
     }
     label.append(scenario); document.querySelector('.fields').append(label);

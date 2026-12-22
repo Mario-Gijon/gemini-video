@@ -8,14 +8,16 @@ from .credentials import Credential
 from .metrics import field, enum_name, extract_usage, estimate_cost, estimate_text_cost, Estimate
 from .options import Options, effective_options, generation_arguments, text_generation_arguments
 from .local_media import UploadSource
+from .generation_errors import classify, CODES, STAGES
 
 
 class WorkerError(Exception):
-    def __init__(self, code: str, cleanup_failed=False):
+    def __init__(self, code: str, cleanup_failed=False, stage=None):
         allowed = {"client_configuration", "access_rejected", "invalid_options", "invalid_input", "upload_failed",
                    "invalid_upload", "processing_failed", "file_processing_failed",
                    "processing_timeout", "invalid_active_file", "generation_failed"}
-        self.code = code if code in allowed else "worker_failed"
+        self.code = code if code in allowed or code in CODES else "worker_failed"
+        self.stage = stage if stage in STAGES else None
         self.cleanup_failed = cleanup_failed
         super().__init__(self.code)
 
@@ -90,7 +92,7 @@ class VideoWorker:
         name = None
         failure = None
         cleanup_failed = False
-        stage = "generation_failed" if path is None else "upload_failed"
+        stage = "generation" if path is None else "upload"
         upload_seconds = processing_seconds = None
         uri = None
 
@@ -110,7 +112,7 @@ class VideoWorker:
                     name = None
                     raise WorkerError("invalid_upload")
                 upload_end = self.clock()
-                stage = "processing_failed"
+                stage = "processing"
                 deadline = upload_end + self.processing_timeout
                 current = uploaded
                 report("processing")
@@ -137,7 +139,7 @@ class VideoWorker:
                 mime = field(current, "mime_type")
                 if not isinstance(uri, str) or not uri or not isinstance(mime, str) or not mime.startswith("video/"):
                     raise WorkerError("invalid_active_file")
-            stage = "generation_failed"
+            stage = "generation"
             report("generating")
             args = (text_generation_arguments(options, prompt) if path is None
                     else generation_arguments(options, uri, mime, prompt))
@@ -145,8 +147,11 @@ class VideoWorker:
             response = self.client.models.generate_content(
                 **{**args, "config": {**args["config"], **self._http(600)}}
             )
+            stage = "response"
             generation_end = self.clock()
-            candidates = field(response, "candidates") or []
+            candidates = field(response, "candidates")
+            if not isinstance(candidates, (list, tuple)) or not candidates:
+                raise WorkerError("response")
             candidate = candidates[0] if candidates else None
             reason = enum_name(field(candidate, "finish_reason"))
             reason = reason if reason in FINISH_REASONS else "UNKNOWN"
@@ -163,14 +168,10 @@ class VideoWorker:
         except WorkerError as exc:
             failure = exc.code
         except Exception as exc:
-            code = field(exc, "code")
-            details = field(field(exc, "details"), "error")
-            reasons = field(details, "details")
-            invalid_key = isinstance(reasons, list) and any(
-                field(reason, "reason") in ("API_KEY_INVALID", "API_KEY_EXPIRED")
-                for reason in reasons
-            )
-            failure = "access_rejected" if code in (401, 403) or invalid_key else stage
+            failure = classify(exc) or {"upload": "upload_failed", "processing": "processing_failed",
+                                        "generation": "generation_failed", "response": "response"}[stage]
+            if failure == "response":
+                stage = "response"
         finally:
             if name is not None:
                 try:
@@ -178,7 +179,7 @@ class VideoWorker:
                 except Exception:
                     cleanup_failed = True
         if failure is not None:
-            raise WorkerError(failure, cleanup_failed) from None
+            raise WorkerError(failure, cleanup_failed, stage) from None
         return Result(text, reason, reason == "MAX_TOKENS", options, usage, estimate,
                       generation_end - generation_start, self.clock() - start,
                       upload_seconds, processing_seconds, cleanup_failed, input_type=input_type)

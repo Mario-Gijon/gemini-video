@@ -18,12 +18,24 @@ MAX_BODY = 16384
 MAX_ARCHIVE_BODY = 12_500_000
 
 
+def synthetic_unavailable():
+    """Offline SDK-shaped error for UI checks."""
+    from google.genai.errors import APIError
+    from .generation_errors import classify
+    exc = APIError(503, {"error": {"code": 503, "status": "UNAVAILABLE",
+                                  "message": "synthetic-private-marker"}}, None)
+    return WorkerError(classify(exc), stage="generation")
+
+
 class DemoBridge(Bridge):
     def __init__(self):
         super().__init__(demo=True, dispatch=self._fixture)
         self._scenario = 'success'
 
     def _fixture(self, path, prompt, options, progress):
+        if self._scenario == "unavailable":
+            progress("generating")
+            raise synthetic_unavailable()
         result = demo_run(path, prompt, options, progress)
         if self._scenario == 'error':
             raise WorkerError('worker_failed')
@@ -62,7 +74,7 @@ class DemoBridge(Bridge):
         with self._lock:
             if (self._session.busy or not self._selected or not isinstance(prompt, str)
                     or not prompt.strip() or len(prompt) > 8000
-                    or scenario not in ('success', 'partial', 'error')):
+                    or scenario not in ('success', 'partial', 'error', 'unavailable')):
                 return False
             try:
                 options = parse_options(data, 'video' if self._path is not None else 'text',
@@ -181,7 +193,7 @@ def make_server():
             if not self.safe_request(post=True):
                 return self.reply(403)
             if self.path not in ('/api/state', '/api/select', '/api/remove-video', '/api/analyze', '/api/export', '/api/profile',
-                                 '/api/models', '/api/model', '/api/clip-fixture', '/api/report-fixture', '/api/player-card', '/api/mock-archive', '/api/validate-archive', '/api/import-report', '/api/clip-export'):
+                                 '/api/models', '/api/model', '/api/generation-error-fixture', '/api/clip-fixture', '/api/report-fixture', '/api/player-card', '/api/mock-archive', '/api/validate-archive', '/api/import-report', '/api/clip-export'):
                 return self.reply(404)
             try:
                 if self.headers.get_all('Content-Length') is None or len(self.headers.get_all('Content-Length')) != 1 or self.headers.get('Transfer-Encoding'):
@@ -205,6 +217,11 @@ def make_server():
                     result = bridge.profile_action(payload['action'], payload['id'], payload['name'])
                 elif self.path == '/api/models' and set(payload) == {'scenario'}:
                     result = bridge.update_models(payload['scenario'])
+                elif self.path == '/api/generation-error-fixture' and not payload:
+                    from .session import ErrorInfo
+                    from .ui_text import error_message
+                    error = synthetic_unavailable()
+                    result = {'error': error_message(ErrorInfo(error.code, False, error.stage)), 'error_code': error.code, 'error_stage': error.stage}
                 elif self.path == '/api/clip-fixture' and not payload:
                     from .clip_fixtures import advanced_clip_dto
                     result = advanced_clip_dto()

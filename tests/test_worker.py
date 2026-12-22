@@ -114,7 +114,7 @@ class WorkerTests(unittest.TestCase):
         client.files.upload = rejected
         with self.assertRaises(WorkerError) as caught:
             self.worker(client).run(self.path, "prompt")
-        self.assertEqual(str(caught.exception), "access_rejected")
+        self.assertEqual(str(caught.exception), "invalid_key")
 
     def test_auth_status_is_sanitized(self):
         for status in (401, 403):
@@ -126,7 +126,7 @@ class WorkerTests(unittest.TestCase):
             client.files.upload = rejected
             with self.assertRaises(WorkerError) as caught:
                 self.worker(client).run(self.path, "prompt")
-            self.assertEqual(str(caught.exception), "access_rejected")
+            self.assertEqual(str(caught.exception), "authentication" if status == 401 else "permission")
 
     def test_timeout_and_failed_state_cleanup(self):
         client = FakeClient(self.clock, states=("PROCESSING", "PROCESSING"))

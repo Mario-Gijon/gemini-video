@@ -11,8 +11,36 @@ ERRORS = {
     "file_processing_failed": "El servicio no pudo procesar el vídeo.",
     "processing_timeout": "Se agotó el tiempo de procesamiento.",
     "invalid_active_file": "El archivo procesado no es válido.",
-    "generation_failed": "No se pudo generar la respuesta.",
+    "generation_failed": "No se pudo generar la respuesta. Puedes volver a intentarlo manualmente.",
+    "invalid_key": "Gemini rechazó la clave. Revisa la clave en Ajustes de acceso.",
+    "authentication": "Gemini requiere una credencial válida. Revisa la clave del proyecto.",
+    "permission": "Acceso denegado. Revisa los permisos y las restricciones del proyecto.",
+    "bad_request": "Gemini rechazó la solicitud. Revisa las opciones y la compatibilidad del modelo.",
+    "not_found": "Recurso no encontrado. Revisa el modelo y el acceso del proyecto.",
+    "quota": "Se alcanzó una cuota. Revisa las cuotas del proyecto antes de reintentar.",
+    "rate_limit": "Se limitó la frecuencia de solicitudes. Espera antes de reintentar.",
+    "resource_exhausted": "Se agotaron recursos o cuota. Revisa las cuotas y espera antes de reintentar.",
+    "unavailable": "El servicio está temporalmente indisponible. Inténtalo más tarde.",
+    "overload": "El servicio indica sobrecarga. Inténtalo más tarde.",
+    "service": "El servicio devolvió un error temporal. Inténtalo más tarde.",
+    "timeout": "Se agotó el tiempo de espera. Revisa la conexión y vuelve a intentarlo.",
+    "transport": "Falló la conexión. Revisa la red y vuelve a intentarlo.",
+    "response": "La respuesta recibida no se pudo interpretar. Vuelve a intentarlo si persiste.",
+
 }
+STAGE_LABELS = {"upload": "Subida", "processing": "Procesamiento",
+                "generation": "Generación", "response": "Respuesta"}
+
+
+def error_message(error):
+    code = error[0]
+    message = ERRORS.get(code, "No se pudo completar el análisis.")
+    stage = getattr(error, "stage", None)
+    if stage in STAGE_LABELS:
+        return f"{STAGE_LABELS[stage]} · {message} [{code}]"
+    return message
+
+
 REASONS = {
     "No verified text-only tariff and usage contract is available.": "No hay una tarifa y un criterio de consumo verificados para texto solo.",
     "No matching tariff for the effective model and tier.": "No hay tarifa para el modelo y nivel efectivos.",

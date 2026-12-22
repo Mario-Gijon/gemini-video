@@ -85,7 +85,7 @@ class TextFlowTests(unittest.TestCase):
         events = []
         with self.assertRaises(WorkerError) as caught:
             VideoWorker(client, self.credential).run(None, "test", progress=events.append)
-        self.assertEqual(str(caught.exception), "access_rejected")
+        self.assertEqual(str(caught.exception), "permission")
         self.assertFalse(caught.exception.cleanup_failed)
         self.assertEqual(events, ["generating"])
         self.assertEqual(len(client.calls), 1)
