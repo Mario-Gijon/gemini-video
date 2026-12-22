@@ -67,7 +67,7 @@ def inside(fixture, capture, default_entrypoint=False, catalog_only=False):
     from unittest.mock import patch
     from contextlib import nullcontext
     from gemini_video import __main__, webview_app
-    from gemini_video.web_bridge import Bridge, fixture_models
+    from gemini_video.web_bridge import Bridge
 
     window = bridge = None
     outcome = {"ok": False}
@@ -76,7 +76,18 @@ def inside(fixture, capture, default_entrypoint=False, catalog_only=False):
     def synthetic_catalog(credential):
         assert credential is None
         catalog_calls.append(True)
-        return fixture_models(None, "default" if len(catalog_calls) == 1 else "flash")
+        # Exercise the installed SDK and pager with an in-memory HTTP transport.
+        if str(ROOT / "tests") not in sys.path:
+            sys.path.insert(0, str(ROOT / "tests"))
+        from sdk_catalog_transport import sdk_transport, page, SYNTHETIC_KEY
+        from gemini_video.catalog import list_models
+        from gemini_video.credentials import ProfileCredential
+        responses = ([page("gemini-helium", token="next"), page("gemini-3.8-flash", "synthetic-text")]
+                     if len(catalog_calls) == 1 else
+                     [page("gemini-3.8-flash", "synthetic-text")] if len(catalog_calls) == 2 else
+                     [{"status": 429, "body": {"error": {"message": "synthetic-sensitive-marker"}}}])
+        with sdk_transport(responses):
+            return list_models(ProfileCredential(SYNTHETIC_KEY))
 
     def wait_for(check, description, timeout=15):
         deadline = time.monotonic() + timeout
@@ -176,6 +187,13 @@ def inside(fixture, capture, default_entrypoint=False, catalog_only=False):
                 select_profile(a)
                 wait_for(lambda: js("document.getElementById('model').value === 'gemini-3.8-flash'"), "restore A")
                 assert len(catalog_calls) == 2
+                wait_for(lambda: js("!document.getElementById('update-models').disabled"), "refresh enabled")
+                js("document.getElementById('update-models').click(); true")
+                wait_for(lambda: "[rate_limit]" in bridge.state()["catalog"]["status"], "sanitized failure")
+                wait_for(lambda: js("document.getElementById('model-status').textContent.includes('[rate_limit]')"), "error rendered")
+                assert bridge.state()["catalog"]["selected"] == "gemini-3.8-flash"
+                assert "synthetic-sensitive-marker" not in bridge.state()["catalog"]["status"]
+                assert len(catalog_calls) == 3
                 wait_for(lambda: js("current && current.selected === '" + a + "'"), "project A rendered")
                 js("document.getElementById('prompt').value='Texto ficticio'; document.getElementById('prompt').dispatchEvent(new Event('input')); document.getElementById('analyze').click(); true")
                 wait_for(lambda: bridge._result and bridge._result.options.model == "gemini-3.8-flash", "selected model result")

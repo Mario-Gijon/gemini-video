@@ -279,6 +279,40 @@ class ProjectCatalogTests(TestCase):
         self.assertIsNone(bridge.state()["catalog"]["selected"])
         self.assertFalse(bridge.analyze("prompt", {"model": MODEL, "thinking": "HIGH"}))
 
+    def test_store_failure_and_changed_key_discard_cached_catalog(self):
+        bridge = Bridge(store=self.store, catalog_loader=lambda _: (FLASH,))
+        bridge.update_models()
+        catalog_idle(bridge)
+        with patch.object(self.store, "load_profile", side_effect=OSError("secret-aaa")):
+            self.assertFalse(bridge.update_models())
+        state = bridge.state()["catalog"]
+        self.assertFalse(state["loaded"])
+        self.assertIn("[credential_store]", state["status"])
+        self.assertNotIn("secret", state["status"])
+        bridge.update_models()
+        catalog_idle(bridge)
+        self.store.replace(self.a, ProfileCredential("secret-new"))
+        def fail(_):
+            raise CatalogError("permission")
+        bridge._catalog_loader = fail
+        bridge.update_models()
+        catalog_idle(bridge)
+        state = bridge.state()["catalog"]
+        self.assertFalse(state["loaded"])
+        self.assertIn("[permission]", state["status"])
+        self.assertNotIn("secret", state["status"])
+
+    def test_invalid_bridge_result_keeps_only_last_good(self):
+        outcomes = iter(((FLASH,), ("../invalid",)))
+        bridge = Bridge(store=self.store, catalog_loader=lambda _: next(outcomes))
+        bridge.update_models()
+        catalog_idle(bridge)
+        bridge.update_models()
+        catalog_idle(bridge)
+        state = bridge.state()["catalog"]
+        self.assertEqual(state["selected"], FLASH)
+        self.assertIn("[response]", state["status"])
+
     def test_external_key_change_blocks_old_catalog_before_send(self):
         bridge = Bridge(store=self.store, catalog_loader=lambda _: (FLASH,))
         bridge.update_models()

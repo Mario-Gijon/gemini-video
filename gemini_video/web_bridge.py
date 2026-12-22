@@ -11,7 +11,7 @@ from .credentials import ProfileCredential, CredentialError, CredentialEmptyErro
 from .profiles import ProfileStore, MemoryProfiles
 from .export import ExportError, save_result
 from .options import MODEL, FLASH, Options, capabilities, effective_options
-from .catalog import Entry, list_models, filter_models
+from .catalog import CatalogError, Entry, catalog_message, list_models, filter_models
 from .session import Session, demo_run, live_run
 from .ui_text import ERRORS, format_metrics
 
@@ -172,10 +172,10 @@ class Bridge:
                 credential = self._credential(ident)
                 self._check_identity(ident, credential)
                 identity = self._identity(credential)
-            except (CredentialError, OSError):
+            except Exception:
                 self._forget_catalog(ident)
                 self._invalidate_request()
-                self._catalog_status = "No se pudo consultar el catálogo del proyecto."
+                self._catalog_status = catalog_message("credential_store")
                 self._changed()
                 return False
             self._invalidate_request()
@@ -186,9 +186,17 @@ class Bridge:
             self._changed()
 
             def run():
+                error = None
                 try:
                     models = tuple(loader(credential))
+                    from .options import MODEL_ID
+                    if any(not isinstance(m, str) or not MODEL_ID.fullmatch(m) for m in models):
+                        raise CatalogError("response")
+                except CatalogError as exc:
+                    error = exc.code
+                    models = None
                 except Exception:
+                    error = "bridge"
                     models = None
                 with self._lock:
                     if epoch != self._catalog_epoch or ident != self._selected:
@@ -203,17 +211,20 @@ class Bridge:
                             return
                         current_key = self._credential(ident)
                         if not self._check_identity(ident, current_key):
+                            self._catalog_status = "La clave del proyecto cambió. Actualiza modelos de nuevo."
                             self._changed()
                             return
-                    except (CredentialError, OSError):
+                    except Exception:
                         self._forget_catalog(ident)
                         self._invalidate_request()
-                        self._catalog_status = "No se pudo consultar el catálogo del proyecto."
+                        self._catalog_status = catalog_message("credential_store")
                         self._changed()
                         return
                     self._catalog_loading = False
                     if models is None:
-                        self._catalog_status = "No se pudo consultar el catálogo del proyecto."
+                        self._catalog_status = catalog_message(error)
+                        if ident in self._catalog_entries:
+                            self._catalog_status += " Se conserva el último catálogo válido de este proyecto."
                     else:
                         entry = self._catalog_entries.setdefault(ident, Entry())
                         entry.update(models)
@@ -224,7 +235,7 @@ class Bridge:
                 Thread(target=run, name="model-catalog", daemon=True).start()
             except RuntimeError:
                 self._catalog_loading = False
-                self._catalog_status = "No se pudo consultar el catálogo del proyecto."
+                self._catalog_status = catalog_message("bridge")
                 self._changed()
                 return False
             return True

@@ -198,7 +198,7 @@ def main(capture=False):
                 assert page.locator('#analyze').is_enabled()
                 page.locator('#catalog-scenario').select_option('error')
                 page.locator('#update-models').click()
-                page.get_by_text('No se pudo consultar el catálogo del proyecto.').wait_for()
+                page.locator('#model-status').get_by_text('[bridge]', exact=False).wait_for()
                 assert page.locator('#model').input_value() == 'synthetic-text'
                 page.locator('#catalog-scenario').select_option('empty')
                 page.locator('#update-models').click()
