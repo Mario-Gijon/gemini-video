@@ -7,7 +7,7 @@ def fixture(kind):
         raise ValueError('Invalid kind')
     names = {'clip': 'Secuencia de transición', 'partidos': 'Lectura del partido', 'jugador': 'Perfil observado'}
     section = {
-        'id': 'example', 'kind': kind, 'source_text': '', 'partial': kind == 'jugador',
+        'id': 'example', 'kind': kind, 'source_text': '', 'partial': False,
         'context': 'Ejemplo sintético · Datos inventados para explorar la interfaz.',
         'coverage': 'Fragmento seleccionado; las observaciones no representan el partido completo.',
         'teams': [{'id': 't1', 'name': 'Equipo Violeta'}, {'id': 't2', 'name': 'Equipo Marfil'}],

@@ -349,10 +349,11 @@ function renderReport(section, root, state, kind) {
   if (section.coverage) { const coverage = el('div', 'coverage'); coverage.append(el('b', '', 'Cobertura'), el('span', '', section.coverage)); overview.append(coverage); }
   if (section.limitations && section.limitations.length) overview.append(el('p', 'limitations', 'Limitaciones: ' + section.limitations.join(' · ')));
   panel.append(overview);
+  if (kind === 'jugador') panel.append(playerCard(section, state));
   const rows = el('div', 'report-grid');
   const timeline = reportCard('Línea de tiempo', (section.events || []).length + ' EVENTOS OBSERVADOS');
   const list = el('div', 'timeline');
-  if ((kind === 'clip' || kind === 'partidos') && (section.events || []).length) {
+  if ((kind === 'clip' || kind === 'partidos' || kind === 'jugador') && (section.events || []).length) {
     const filters = el('div', 'clip-filters');
     for (const [key, label, values] of [
       ['team', 'Equipo', [...teams.values()].map(t => [t.id, t.name])],
@@ -368,7 +369,7 @@ function renderReport(section, root, state, kind) {
   }
   const filters = state.filters || {};
   for (const event of [...(section.events || [])].sort((a,b) => a.time_s-b.time_s)) {
-    if ((kind === 'clip' || kind === 'partidos') && ((filters.team && event.team_id !== filters.team) || (filters.type && event.type !== filters.type) || (filters.player && !(event.participants || []).some(p => filters.player === '__unknown' ? p.unknown : p.player_id === filters.player)))) continue;
+    if ((kind === 'clip' || kind === 'partidos' || kind === 'jugador') && ((filters.team && event.team_id !== filters.team) || (filters.type && event.type !== filters.type) || (filters.player && !(event.participants || []).some(p => filters.player === '__unknown' ? p.unknown : p.player_id === filters.player)))) continue;
     const row = el('div', 'event'); row.id = 'event-' + event.id;
     const time = el('a', 'time', stamp(event.time_s)); time.href = '#event-' + event.id; time.title = 'Tiempo del archivo · sin reproducción';
     if (state.verified && event.time_s < state.duration) {
@@ -450,6 +451,22 @@ function renderReport(section, root, state, kind) {
   }
   rows.append(side); panel.append(rows); root.append(panel);
 }
+function playerCard(section, state) {
+  const card = el('section', 'player-card');
+  const player = (section.players || [])[0] || {};
+  const identity = state.cardIdentity || {name:player.name || 'Jugador', team:'', jersey:player.jersey === undefined ? '' : String(player.jersey), position:player.role || ''};
+  card.append(el('div', 'player-card-kicker', 'PERFIL DE JUEGO · MUESTRA OBSERVADA'), el('h2', '', identity.name));
+  const details = [identity.team, identity.jersey ? '#' + identity.jersey : '', identity.position].filter(Boolean).join(' · ');
+  if (details) card.append(el('p', 'player-card-meta', details));
+  card.append(el('h3', '', 'Evidencia observada'));
+  const supported = (section.attributes || []).filter(a => (a.evidence_ids || []).length);
+  if (!supported.length) card.append(el('p', '', 'Sin atributos vinculados a eventos en este informe.'));
+  supported.forEach(a => card.append(el('p', '', a.name + ' · ' + a.justification + ' [' + a.evidence_ids.join(', ') + ']')));
+  card.append(el('p', 'player-card-note', 'Muestra limitada y posible sesgo de selección. La ausencia de acciones negativas no demuestra capacidad.'));
+  const button = el('button', 'secondary', 'Exportar tarjeta SVG'); const status = el('p', 'player-card-note'); status.setAttribute('role','status');
+  button.addEventListener('click', async () => { button.disabled = true; try { const result = await api().save_player_card(state.dto.report, identity); status.textContent = result.saved ? 'Tarjeta guardada.' : result.cancelled ? 'Guardado cancelado.' : result.error; } catch (_) { status.textContent = 'No se pudo guardar la tarjeta.'; } finally { button.disabled = false; } });
+  card.append(button, status); return card;
+}
 function showSection(name) {
   if (activeSection !== name && activeSection !== 'playground') api().stop_media(reportKinds[activeSection].kind);
   activeSection = name;
@@ -491,7 +508,7 @@ function showSection(name) {
         await api().stop_media(config.kind);
         await api().verify_media(config.kind, false);
         state.verified = false;
-        state.dto = result; state.provenance = ''; state.rawError = ''; state.filters = {};
+        state.dto = result; state.cardIdentity = null; state.provenance = ''; state.rawError = ''; state.filters = {};
         const checkbox = document.querySelector('.media-verify input');
         if (activeSection === name && checkbox) { checkbox.checked = false; checkbox.disabled = !state.duration; }
         state.message = importFile ? 'Informe importado.' : 'Ejemplo sintético cargado.';
@@ -511,15 +528,24 @@ function showSection(name) {
   example.addEventListener('click', () => loadReport(false));
   open.addEventListener('click', () => loadReport(true));
   buttons.append(example, open); toolbar.append(summary, buttons); root.append(toolbar, message);
-  const context = el('details', 'context-box'); const title = el('summary', '', 'Preparar contexto'); context.append(title, el('p', '', name !== 'jugadores' ? 'Contexto y foco acompañan al vídeo en una única solicitud explícita.' : 'Guarda notas de trabajo en esta vista. La generación especializada llegará en una fase posterior.'));
-  if (name === 'clips' || name === 'partidos') context.open = true;
+  const context = el('details', 'context-box'); const title = el('summary', '', 'Preparar contexto'); context.append(title, el('p', '', 'Contexto y foco acompañan al vídeo en una única solicitud explícita.'));
+  context.open = true;
+  if (name === 'jugadores') {
+    const identity = el('div', 'clip-filters');
+    state.identity ||= {name:'', team:'', jersey:'', position:''};
+    for (const [key,label] of [['name','Nombre del jugador (obligatorio)'],['team','Equipo'],['jersey','Dorsal'],['position','Posición']]) {
+      const wrapper = el('label', '', label); const input = el('input'); input.maxLength = 120; input.value = state.identity[key];
+      input.addEventListener('input', () => { state.identity[key] = input.value; document.querySelector('.clip-generation')?.dispatchEvent(new Event('identity-change')); }); wrapper.append(input); identity.append(wrapper);
+    }
+    context.append(identity);
+  }
   const contextGrid = el('div', 'context-grid');
   for (const [field, label, placeholder] of [['context', config.context, config.placeholder], ['prompt', 'Instrucción de trabajo', '¿Qué te gustaría investigar?']]) {
     const wrapper = el('label', '', label); const input = el('textarea'); input.rows = 2; input.placeholder = placeholder; input.value = state[field]; input.addEventListener('input', () => { state[field] = input.value; }); wrapper.append(input); contextGrid.append(wrapper);
   }
   context.append(contextGrid); root.append(context);
   root.append(mediaPanel(config.kind, state));
-  if (name === 'clips' || name === 'partidos') root.append(clipGeneration(state, config.kind, name));
+  root.append(clipGeneration(state, config.kind, name));
   const body = el('div', 'report-body'); root.append(body);
   drawReportBody(state, body);
 }
@@ -609,7 +635,7 @@ function mediaPanel(kind, state) {
   return panel;
 }
 function clipGeneration(state, kind, sectionName) {
-  const panel = reportCard(kind === 'clip' ? 'Analizar clip' : 'Analizar una mitad', 'UNA SOLICITUD EXPLÍCITA');
+  const panel = reportCard(kind === 'clip' ? 'Analizar clip' : kind === 'jugador' ? 'Analizar jugador' : 'Analizar una mitad', 'UNA SOLICITUD EXPLÍCITA');
   panel.classList.add('clip-generation');
   panel.append(el('p', 'chart-note', 'El análisis describe únicamente lo visible. Identidades, reloj y zonas pueden ser desconocidos. No se genera al cambiar de vista.'));
   const fields = el('div', 'clip-filters');
@@ -638,6 +664,7 @@ function clipGeneration(state, kind, sectionName) {
     mockLabel.append(mock); fields.append(mockLabel);
   }
   panel.append(fields, button);
+  if (state.attempts?.length) { const history = el('details'); history.append(el('summary', '', 'Intentos de generación')); for (const attempt of state.attempts) { history.append(el('p', 'chart-note', attempt.provenance)); if (attempt.raw) { const raw = el('details'); raw.append(el('summary', '', 'Respuesta parcial o no validada'), el('pre', 'report-prose', attempt.raw)); history.append(raw); } } panel.append(history); }
   if (state.rawError) { const raw = el('details'); raw.append(el('summary', '', 'Respuesta parcial o no validada'), el('pre', 'report-prose', state.rawError)); panel.append(raw); }
   function choices(select, entries, value) {
     const existing = Array.from(select.options, o => [o.value, o.textContent]);
@@ -663,7 +690,7 @@ function clipGeneration(state, kind, sectionName) {
     const fps = state.clipOptions?.fps || '';
     if (labels.fps.input.value !== fps && document.activeElement !== labels.fps.input) labels.fps.input.value = fps;
     labels.fps.input.disabled = !!current.busy || !!state.pending;
-    button.disabled = selectionPending || !!state.pending || !!current.busy || !state.filename || !current.configured || !caps?.video || (kind === 'partidos' && !state.half);
+    button.disabled = selectionPending || !!state.pending || !!current.busy || !state.filename || !current.configured || !caps?.video || (kind === 'partidos' && !state.half) || (kind === 'jugador' && !state.identity?.name.trim());
     project.disabled = model.disabled = !!current.busy || !!state.pending;
   }
   project.addEventListener('change', async () => { selectionPending = true; try { await api().profile_action('select', project.value); await refresh(); } finally { selectionPending = false; sync(); } });
@@ -676,22 +703,28 @@ function clipGeneration(state, kind, sectionName) {
     const caps = current.catalog.models.find(c => c.model === model.value);
     const data = {model:model.value};
     if (caps.thinking_levels.length) Object.assign(data, {mode:labels.mode.input.value, thinking:labels.thinking.input.value, resolution:labels.resolution.input.value, fps:labels.fps.wrapper.hidden || !labels.fps.input.value ? null : Number(labels.fps.input.value)});
+    const requestIdentity = kind === 'jugador' ? {...state.identity} : null;
     state.pending = true; state.message = 'Iniciando análisis…'; sync();
     const status = document.querySelector('#report-view > .report-status'); if (status) status.textContent = state.message;
     try {
-      if (!await (kind === 'clip' ? api().analyze_clip(state.context, state.prompt, data) : api().analyze_report(kind, state.context, state.prompt, data, state.half))) throw Error();
+      if (!await (kind === 'clip' ? api().analyze_clip(state.context, state.prompt, data) : api().analyze_report(kind, state.context, state.prompt, data, state.half || null, requestIdentity))) throw Error();
       let result;
       do { await new Promise(resolve => setTimeout(resolve, 300)); result = await api().report_result(kind); } while (result.busy);
       if (!result.result) throw Error();
-      if (kind === 'partidos' && result.result.dto && state.dto && result.result.dto.report.sections[0].partial) {
+      const attempt = result.result;
+      (state.attempts ||= []).push({provenance:['Intento', attempt.project, attempt.model, attempt.filename, attempt.finish_reason || (attempt.error ? 'Error' : ''), attempt.metrics, attempt.cleanup_failed ? 'No se pudo eliminar el archivo remoto' : ''].filter(Boolean).join(' · '), raw:attempt.raw || (attempt.dto?.report.sections[0].partial ? attempt.dto.report.sections[0].source_text : '')});
+      if ((kind === 'partidos' || kind === 'jugador') && result.result.dto && state.dto && result.result.dto.report.sections[0].partial) {
         state.rawError = result.result.dto.report.sections[0].source_text;
+        state.attemptProvenance = ['Último intento', result.result.project, result.result.model, result.result.filename, result.result.finish_reason, result.result.metrics].filter(Boolean).join(' · ');
         state.message = 'Respuesta parcial conservada; se mantiene el informe anterior.';
       } else if (result.result.dto) {
-        state.dto = result.result.dto; state.filters = {}; state.verified = false; state.rawError = '';
+        if (kind === 'jugador') state.cardIdentity = requestIdentity;
+        state.attemptProvenance = ''; state.dto = result.result.dto; state.filters = {}; state.verified = false; state.rawError = '';
         await api().verify_media(kind, false);
         state.provenance = ['Generación', result.result.project, result.result.model, result.result.filename, result.result.finish_reason, result.result.metrics, result.result.cleanup_failed ? 'No se pudo eliminar el archivo remoto' : ''].filter(Boolean).join(' · ');
         state.message = 'Análisis recibido. Confirma la correspondencia del vídeo para reproducir eventos.';
       } else {
+        state.attemptProvenance = ['Último intento', result.result.project, result.result.model, result.result.filename, result.result.finish_reason, result.result.metrics].filter(Boolean).join(' · ');
         state.message = result.result.error || 'No se pudo analizar el clip.';
         if (result.result.raw) state.rawError = result.result.raw;
       }
@@ -701,6 +734,7 @@ function clipGeneration(state, kind, sectionName) {
       if (activeSection === sectionName) showSection(sectionName);
     }
   });
+  panel.addEventListener('identity-change', sync);
   panel.closest('#report-view')?.addEventListener('clip-media-changed', sync, {once:true});
   setTimeout(sync, 0);
   const timer = setInterval(() => { if (!panel.isConnected) clearInterval(timer); else sync(); }, 1000);

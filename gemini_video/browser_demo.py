@@ -135,7 +135,7 @@ def make_server():
             if not self.safe_request(post=True):
                 return self.reply(403)
             if self.path not in ('/api/state', '/api/select', '/api/remove-video', '/api/analyze', '/api/export', '/api/profile',
-                                 '/api/models', '/api/model', '/api/report-fixture'):
+                                 '/api/models', '/api/model', '/api/report-fixture', '/api/player-card'):
                 return self.reply(404)
             try:
                 if self.headers.get_all('Content-Length') is None or len(self.headers.get_all('Content-Length')) != 1 or self.headers.get('Transfer-Encoding'):
@@ -160,6 +160,9 @@ def make_server():
                     result = bridge.update_models(payload['scenario'])
                 elif self.path == '/api/report-fixture' and set(payload) == {'kind'}:
                     result = bridge.report_fixture(payload['kind'])
+                elif self.path == '/api/player-card' and set(payload) == {'report', 'identity'}:
+                    from .player_card import player_card
+                    result = {'svg': player_card(payload['report'], payload['identity'])}
                 elif self.path == '/api/model' and set(payload) == {'model'}:
                     result = bridge.select_model(payload['model'])
                 elif self.path == '/api/export' and not payload:

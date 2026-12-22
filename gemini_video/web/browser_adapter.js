@@ -18,15 +18,15 @@
   window.pywebview = {api: {
     state: () => request('state'),
     media_state: kind => Promise.resolve({filename: kind === selectedKind && clipSelected ? 'video-sintetico.mp4' : null, duration: clipSelected && kind === selectedKind ? (kind === 'partidos' ? 2700 : 180) : null, verified: kind === selectedKind && clipVerified, busy: false, status: 'Vídeo sintético simulado; reproducción y recorte disponibles en escritorio.'}),
-    choose_media: kind => { if (clipBusy) return Promise.resolve({error:'Análisis en curso.'}); if (!['clip', 'partidos'].includes(kind)) return Promise.resolve({error:'Disponible solo en escritorio.'}); selectedKind = kind; clipSelected = true; clipVerified = false; return window.pywebview.api.media_state(kind); },
+    choose_media: kind => { if (clipBusy) return Promise.resolve({error:'Análisis en curso.'}); if (!['clip', 'partidos', 'jugador'].includes(kind)) return Promise.resolve({error:'Disponible solo en escritorio.'}); selectedKind = kind; clipSelected = true; clipVerified = false; return window.pywebview.api.media_state(kind); },
     verify_media: (kind, value) => { clipVerified = kind === selectedKind && clipSelected && value; return Promise.resolve(kind === selectedKind && clipSelected); },
     analyze_clip: (context, instruction, options) => window.pywebview.api.analyze_report('clip', context, instruction, options),
-    analyze_report: async (kind, context, instruction, options, half) => {
-      if (!clipSelected || selectedKind !== kind || clipBusy || (kind === 'partidos' && !['first', 'second'].includes(half))) return false;
+    analyze_report: async (kind, context, instruction, options, half, identity) => {
+      if (!clipSelected || selectedKind !== kind || clipBusy || (kind === 'partidos' && !['first', 'second'].includes(half)) || (kind === 'jugador' && !identity?.name.trim())) return false;
       clipBusy = true; clipResult = null; delete reportResults[kind];
       const chosen = scenario.value;
       setTimeout(async () => {
-        if (chosen === 'error') clipResult = {error:'Error sintético de generación.'};
+        if (chosen === 'error') clipResult = {error:'Error sintético de generación.', project:'Proyecto sintético', model:options.model, filename:'video-sintetico.mp4'};
         else if (chosen === 'partial') clipResult = {dto: {report: {version:1, sections:[{id:'synthetic-partial', kind, partial:true, source_text:'Respuesta sintética truncada: {', limitations:['Respuesta incompleta.']}]}, by_id:{}}, finish_reason:'MAX_TOKENS', model:options.model, project:'Proyecto sintético', filename:'video-sintetico.mp4'};
         else {
           const dto = await request('report-fixture', {kind});
@@ -46,6 +46,7 @@
     stop_media: () => Promise.resolve(false),
     trim_media: () => Promise.resolve({error: 'Disponible solo en la aplicación de escritorio.'}),
     cancel_trim: () => Promise.resolve(false),
+    save_player_card: async (report, identity) => { const result = await request('player-card', {report, identity}); if (result.svg) { download('jugador.svg', result.svg, 'image/svg+xml'); return {saved:true}; } return {error:'No se pudo generar la tarjeta.'}; },
     report_fixture: kind => request('report-fixture', {kind}),
     choose_report: () => Promise.resolve({error: 'La importación solo está disponible en la aplicación de escritorio.'}),
     choose_video: () => { input.click(); return Promise.resolve(true); },

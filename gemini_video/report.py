@@ -178,7 +178,8 @@ def report_prompt(kind, context, instruction=''):
                      'Ground tentative recommendations in event evidence IDs; state gaps rather than infer absent observations. '
                      'Game clock is approximate and separate from file seconds; omit it if unsupported. '
                      'Counts are observed records only, not possession or extrapolated match statistics. ' if kind == 'partidos' else '')
-    return (half_guidance + "Return only JSON, following this shape (omit optional fields when unknown): "
+    player_guidance = ('Describe the named player only when identification is supported. Ground scouting narrative and qualitative attributes in visible actions and event evidence IDs. Omit unknowns, numerical or global scores. State selection bias and that absence of negative actions does not establish ability. ' if kind == 'jugador' else '')
+    return (half_guidance + player_guidance + "Return only JSON, following this shape (omit optional fields when unknown): "
             '{"version":1,"sections":[{"id":"s1","kind":"' + kind + '",'
             '"source_text":"narrative","partial":false,"duration_s":180,'
             '"teams":[{"id":"t1","name":"team"}],'

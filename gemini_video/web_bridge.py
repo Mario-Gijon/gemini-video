@@ -266,13 +266,13 @@ class Bridge:
         if request is not None:
             self._report_request = None
             if error:
-                self._clip_result = {'error': ERRORS.get(error[0], 'No se pudo completar el análisis.'), 'cleanup_failed': error[1]}
+                self._clip_result = {'error': ERRORS.get(error[0], 'No se pudo completar el análisis.'), 'cleanup_failed': error[1], 'project': request['project'], 'model': request['model'], 'filename': request['filename']}
             else:
                 try:
                     dto = semantic_dto(ingest_generated_result(result, request['kind'], duration_s=request['duration'], context=request['context'] or None))
                     self._clip_result = {'dto': dto, 'finish_reason': result.finish_reason, 'metrics': format_metrics(result), 'model': result.options.model, 'project': result.project_label, 'filename': request['filename'], 'cleanup_failed': result.cleanup_failed}
                 except (ReportError, ValueError, TypeError):
-                    self._clip_result = {'error': 'La respuesta no cumple el contrato del informe.', 'raw': result.text, 'finish_reason': result.finish_reason}
+                    self._clip_result = {'error': 'La respuesta no cumple el contrato del informe.', 'raw': result.text, 'finish_reason': result.finish_reason, 'project': result.project_label, 'model': result.options.model, 'filename': request['filename'], 'metrics': format_metrics(result), 'cleanup_failed': result.cleanup_failed}
             self._report_results[request['kind']] = self._clip_result
             self._status = 'Análisis finalizado.' if not error else 'Error en el análisis.'
             self._changed()
@@ -573,16 +573,19 @@ class Bridge:
 
     def report_result(self, kind):
         with self._lock:
-            if kind not in ('clip', 'partidos'): return None
+            if kind not in ('clip', 'partidos', 'jugador'): return None
             return {'busy': self._report_request is not None and self._report_request['kind'] == kind, 'result': self._report_results.get(kind), 'status': self._status}
 
     def analyze_clip(self, context, instruction, data):
         return self.analyze_report('clip', context, instruction, data)
 
-    def analyze_report(self, kind, context, instruction, data, half=None):
+    def analyze_report(self, kind, context, instruction, data, half=None, identity=None):
         """One explicit generation for one selected source and section."""
-        if kind not in ('clip', 'partidos') or (kind == 'partidos' and half not in ('first', 'second')) or (kind == 'clip' and half is not None):
+        if kind not in ('clip', 'partidos', 'jugador') or (kind == 'partidos' and half not in ('first', 'second')) or (kind == 'clip' and half is not None):
             return False
+        if kind == 'jugador':
+            if not isinstance(identity, dict) or set(identity) != {'name', 'team', 'jersey', 'position'} or any(not isinstance(v, str) or len(v) > 120 or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in v) for v in identity.values()) or not identity['name'].strip() or not isinstance(context, str): return False
+            context = 'Jugador: ' + identity['name'].strip() + ''.join(' · ' + k + ': ' + identity[k].strip() for k in ('team', 'jersey', 'position') if identity[k].strip()) + '\n' + context
         if kind == 'partidos':
             if not isinstance(context, str): return False
             context = ('Primera mitad' if half == 'first' else 'Segunda mitad') + ' · ' + context
@@ -616,7 +619,7 @@ class Bridge:
                 finally:
                     source.close()
             label = credential.redact(profile['name']) if credential else profile['name']
-            self._report_request = {'kind': kind, 'duration': media['duration'], 'context': context, 'filename': media['filename']}
+            self._report_request = {'kind': kind, 'duration': media['duration'], 'context': context, 'filename': media['filename'], 'project': label, 'model': options.model}
             self._clip_result = None
             self._report_results.pop(kind, None)
             self._phase, self._status = 'starting', 'Iniciando análisis de clip…'
@@ -632,6 +635,24 @@ class Bridge:
                 return False
             self._changed()
             return True
+
+    def save_player_card(self, report, identity):
+        if not self._begin_dialog(): return {'error': 'No se puede guardar ahora.'}
+        try:
+            import webview
+            from .player_card import save_card
+            selected = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename='jugador.svg')
+            if not selected: return {'cancelled': True}
+            if len(selected) != 1: raise ValueError('Invalid destination')
+            path = Path(selected[0])
+            if not path.suffix: path = path.with_suffix('.svg')
+            credential = self._credential(self._selected) if self._selected else None
+            save_card(path, report, identity, credential)
+            return {'saved': True}
+        except Exception:
+            return {'error': 'No se pudo guardar la tarjeta. Comprueba el nombre y que el archivo no exista.'}
+        finally:
+            self._end_dialog()
 
     def copy_result(self):
         with self._lock:

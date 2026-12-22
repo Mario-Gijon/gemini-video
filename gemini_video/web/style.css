@@ -196,3 +196,11 @@ body { background: radial-gradient(ellipse at 90% 0%, #21182f 0, transparent 38%
 .half-workspace .media-name { margin:8px 0; }
 .half-workspace.has-report .report-body { order:1; margin:12px 0; }
 .half-workspace.has-report .context-box, .half-workspace.has-report .media-panel, .half-workspace.has-report .clip-generation { order:2; }
+
+.player-card { background: #193b36; color: #f3f5e9; border-radius: 22px; padding: clamp(24px, 4vw, 44px); margin: 20px 0; border-top: 6px solid #b6f46b; overflow-wrap: anywhere; }
+.player-card h2 { font-size: clamp(28px, 4vw, 46px); margin: 12px 0; }
+.player-card h3 { margin-top: 28px; font-size: 15px; text-transform: uppercase; letter-spacing: .08em; }
+.player-card-kicker, .player-card-meta { color: #c4eea4; }
+.player-card-note { font-size: 13px; line-height: 1.5; opacity: .85; }
+.player-card p { color: #e3eee7; }
+.player-card p.player-card-meta { color: #c4eea4; }
