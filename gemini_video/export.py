@@ -93,3 +93,38 @@ def save_result(directory: Path, stem: str, result: Result, credential: Credenti
                 temp.unlink()
             except FileNotFoundError:
                 pass
+
+
+def save_report(directory: Path, stem: str, report: dict, credential: Credential | None = None):
+    """Publish a validated standalone H1 JSON report without replacing any file."""
+    from .report import ReportError, validate_report
+    if (not isinstance(stem, str) or not stem or stem in {'.', '..'}
+            or len(stem.encode('utf-8')) > 240 or any(c in stem for c in ('/', '\\', '\0'))):
+        raise ExportError('Invalid export name.')
+    try:
+        validated = validate_report(report)
+        plain = json.dumps(validated, ensure_ascii=False, allow_nan=False)
+        data = (json.dumps(validated, ensure_ascii=True, indent=2, allow_nan=False) + '\n').encode('utf-8')
+    except (ReportError, TypeError, ValueError, UnicodeError):
+        raise ExportError('Invalid export data.') from None
+    if credential and credential.redact(plain) != plain:
+        raise ExportError('Export contains a credential.')
+    directory = Path(directory)
+    temp = None
+    try:
+        if not directory.is_dir(): raise ExportError('Export directory is unavailable.')
+        fd, name = tempfile.mkstemp(prefix='.gemini-report-', dir=directory)
+        temp = Path(name)
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        dest = directory / (stem + '.report.json')
+        os.link(temp, dest)
+        return dest
+    except OSError:
+        raise ExportError('Report could not be saved.') from None
+    finally:
+        if temp is not None:
+            try: temp.unlink()
+            except FileNotFoundError: pass
