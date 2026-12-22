@@ -185,3 +185,14 @@ body { background: radial-gradient(ellipse at 90% 0%, #21182f 0, transparent 38%
 .clip-filters label { flex: 1 1 140px; min-width: 0; }
 .clip-generation { margin: 18px 0; }
 .report-prose { overflow-wrap: anywhere; white-space: pre-wrap; }
+/* Keep half analysis controls close to their context and bring results forward. */
+.half-workspace:not([hidden]) { display:flex; flex-direction:column; }
+.half-workspace .report-hero { min-height:100px; padding:18px 22px; }
+.half-workspace .report-intro h1 { font-size:30px; margin:5px 0; }
+.half-workspace .hero-badge, .half-workspace .report-hero:after { display:none; }
+.half-workspace .report-toolbar { margin-top:14px; }
+.half-workspace .media-panel, .half-workspace .clip-generation { margin:8px 0; }
+.half-workspace .media-tools summary { cursor:pointer; color:#d5c5fc; font-size:13px; }
+.half-workspace .media-name { margin:8px 0; }
+.half-workspace.has-report .report-body { order:1; margin:12px 0; }
+.half-workspace.has-report .context-box, .half-workspace.has-report .media-panel, .half-workspace.has-report .clip-generation { order:2; }

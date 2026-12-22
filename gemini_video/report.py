@@ -173,7 +173,12 @@ def report_prompt(kind, context, instruction=''):
     if kind not in ('clip', 'partidos', 'jugador'): raise ReportError('Invalid section kind')
     if context: _text(context, 20000)
     if instruction: _text(instruction, 20000)
-    return ("Return only JSON, following this shape (omit optional fields when unknown): "
+    half_guidance = ('Analyze only the explicitly selected half in the supplied video, never a full match. '
+                     'Organize natural tactical narrative for both teams when visible: style and patterns, attack, defense, errors and set pieces. '
+                     'Ground tentative recommendations in event evidence IDs; state gaps rather than infer absent observations. '
+                     'Game clock is approximate and separate from file seconds; omit it if unsupported. '
+                     'Counts are observed records only, not possession or extrapolated match statistics. ' if kind == 'partidos' else '')
+    return (half_guidance + "Return only JSON, following this shape (omit optional fields when unknown): "
             '{"version":1,"sections":[{"id":"s1","kind":"' + kind + '",'
             '"source_text":"narrative","partial":false,"duration_s":180,'
             '"teams":[{"id":"t1","name":"team"}],'

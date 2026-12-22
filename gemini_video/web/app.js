@@ -352,11 +352,11 @@ function renderReport(section, root, state, kind) {
   const rows = el('div', 'report-grid');
   const timeline = reportCard('Línea de tiempo', (section.events || []).length + ' EVENTOS OBSERVADOS');
   const list = el('div', 'timeline');
-  if (kind === 'clip' && (section.events || []).length) {
+  if ((kind === 'clip' || kind === 'partidos') && (section.events || []).length) {
     const filters = el('div', 'clip-filters');
     for (const [key, label, values] of [
       ['team', 'Equipo', [...teams.values()].map(t => [t.id, t.name])],
-      ['player', 'Jugador', [...players.values()].map(p => [p.id, (p.name || 'Jugador') + (p.jersey !== undefined ? ' #' + p.jersey : '')])],
+      ['player', 'Jugador', [...players.values()].map(p => [p.id, (p.name || 'Jugador') + (p.jersey !== undefined ? ' #' + p.jersey : '')]).concat(section.events.some(e => (e.participants || []).some(p => p.unknown)) ? [['__unknown', 'Participante desconocido']] : [])],
       ['type', 'Tipo', [...new Set(section.events.map(e => e.type))].map(x => [x, x])]]) {
       const wrapper = el('label', '', label); const select = el('select');
       select.append(new Option('Todos', ''), ...values.map(([id, name]) => new Option(name, id)));
@@ -368,7 +368,7 @@ function renderReport(section, root, state, kind) {
   }
   const filters = state.filters || {};
   for (const event of [...(section.events || [])].sort((a,b) => a.time_s-b.time_s)) {
-    if (kind === 'clip' && ((filters.team && event.team_id !== filters.team) || (filters.type && event.type !== filters.type) || (filters.player && !(event.participants || []).some(p => p.player_id === filters.player)))) continue;
+    if ((kind === 'clip' || kind === 'partidos') && ((filters.team && event.team_id !== filters.team) || (filters.type && event.type !== filters.type) || (filters.player && !(event.participants || []).some(p => filters.player === '__unknown' ? p.unknown : p.player_id === filters.player)))) continue;
     const row = el('div', 'event'); row.id = 'event-' + event.id;
     const time = el('a', 'time', stamp(event.time_s)); time.href = '#event-' + event.id; time.title = 'Tiempo del archivo · sin reproducción';
     if (state.verified && event.time_s < state.duration) {
@@ -388,7 +388,7 @@ function renderReport(section, root, state, kind) {
       }
     }
     const body = el('div', 'event-body');
-    body.append(el('strong', '', event.type));
+    body.append(el('strong', '', event.type), el('small', 'event-id', ' · ' + event.id));
     if (event.description) body.append(el('p', '', event.description));
     const details = [];
     if (event.team_id && teams.has(event.team_id)) details.push(teams.get(event.team_id).name);
@@ -398,7 +398,7 @@ function renderReport(section, root, state, kind) {
       else if (participant.jersey !== undefined) details.push('#' + participant.jersey);
       else if (participant.unknown) details.push('Participante desconocido');
     }
-    if (event.game_clock) details.push('Reloj de juego ' + event.game_clock);
+    if (event.game_clock) details.push('Reloj de juego aproximado ' + event.game_clock);
     if (event.end_s !== undefined) details.push('Hasta ' + stamp(event.end_s));
     if (event.outcome) details.push('Desenlace: ' + event.outcome);
     if (event.confidence) details.push('Confianza: ' + event.confidence);
@@ -443,7 +443,7 @@ function renderReport(section, root, state, kind) {
       if (finding.confidence) item.append(el('p', 'chart-note', 'Confianza: ' + finding.confidence));
       if (finding.limitations && finding.limitations.length) item.append(el('p', 'chart-note', 'Limitaciones: ' + finding.limitations.join(' · ')));
       const refs = (finding.refs || []).map(id => events.get(id)).filter(Boolean);
-      if (refs.length) { const links = el('small', 'evidence-links', 'Evidencia · '); refs.forEach((event, index) => { if (index) links.append(document.createTextNode(' / ')); const link = el('a', '', stamp(event.time_s)); link.href = '#event-' + event.id; links.append(link); }); item.append(links); }
+      if (refs.length) { const links = el('small', 'evidence-links', 'Evidencia · '); refs.forEach((event, index) => { if (index) links.append(document.createTextNode(' / ')); const link = el('a', '', event.id + ' · ' + stamp(event.time_s)); link.href = '#event-' + event.id; link.addEventListener('click', () => { if (state.filters && Object.values(state.filters).some(Boolean)) { state.filters = {}; drawReportBody(state, root); setTimeout(() => document.getElementById('event-' + event.id)?.scrollIntoView(), 0); } }); links.append(link); }); item.append(links); }
       insights.append(item);
     }
     side.append(insights);
@@ -464,7 +464,7 @@ function showSection(name) {
   if (name === 'playground') return;
   const config = reportKinds[name];
   const state = reportState[name] || (reportState[name] = {context:'', prompt:'', dto:null, message:'', pending:false, verified:false, duration:null});
-  const root = byId('report-view'); root.replaceChildren();
+  const root = byId('report-view'); root.replaceChildren(); root.classList.toggle('half-workspace', name === 'partidos');
   const hero = el('div', 'report-hero');
   const intro = el('div', 'report-intro'); intro.append(el('div', 'eyebrow', config.eyebrow), el('h1', '', config.title), el('p', '', config.description));
   const badge = el('div', 'hero-badge'); badge.append(el('span', 'badge-icon', '✦'), el('span', '', 'TU ESPACIO DE\nOBSERVACIÓN'));
@@ -511,15 +511,15 @@ function showSection(name) {
   example.addEventListener('click', () => loadReport(false));
   open.addEventListener('click', () => loadReport(true));
   buttons.append(example, open); toolbar.append(summary, buttons); root.append(toolbar, message);
-  const context = el('details', 'context-box'); const title = el('summary', '', 'Preparar contexto'); context.append(title, el('p', '', name === 'clips' ? 'Contexto y foco acompañan al vídeo en una única solicitud explícita.' : 'Guarda notas de trabajo en esta vista. La generación especializada llegará en una fase posterior.'));
-  if (name === 'clips') context.open = true;
+  const context = el('details', 'context-box'); const title = el('summary', '', 'Preparar contexto'); context.append(title, el('p', '', name !== 'jugadores' ? 'Contexto y foco acompañan al vídeo en una única solicitud explícita.' : 'Guarda notas de trabajo en esta vista. La generación especializada llegará en una fase posterior.'));
+  if (name === 'clips' || name === 'partidos') context.open = true;
   const contextGrid = el('div', 'context-grid');
   for (const [field, label, placeholder] of [['context', config.context, config.placeholder], ['prompt', 'Instrucción de trabajo', '¿Qué te gustaría investigar?']]) {
     const wrapper = el('label', '', label); const input = el('textarea'); input.rows = 2; input.placeholder = placeholder; input.value = state[field]; input.addEventListener('input', () => { state[field] = input.value; }); wrapper.append(input); contextGrid.append(wrapper);
   }
   context.append(contextGrid); root.append(context);
   root.append(mediaPanel(config.kind, state));
-  if (name === 'clips') root.append(clipGeneration(state));
+  if (name === 'clips' || name === 'partidos') root.append(clipGeneration(state, config.kind, name));
   const body = el('div', 'report-body'); root.append(body);
   drawReportBody(state, body);
 }
@@ -551,7 +551,10 @@ function mediaPanel(kind, state) {
   controls.append(trim, cancel);
   const status = el('p', 'report-status'); status.setAttribute('role', 'status');
   const progress = el('progress'); progress.max = 1; progress.hidden = true;
-  panel.append(choose, name, playerControls, verifyLabel, playerStatus, controls, progress, status);
+  if (kind === 'partidos') {
+    const tools = el('details', 'media-tools'); tools.append(el('summary', '', 'Reproductor y recorte'), playerControls, playerStatus, controls, progress, status);
+    panel.append(choose, name, verifyLabel, tools);
+  } else panel.append(choose, name, playerControls, verifyLabel, playerStatus, controls, progress, status);
   let busy = false, filename = null, playing = false;
   function update(data) {
     if (!data) return;
@@ -605,11 +608,18 @@ function mediaPanel(kind, state) {
   const timer = setInterval(() => { if (!panel.isConnected) clearInterval(timer); else if (busy || playing) refresh(); }, 1000);
   return panel;
 }
-function clipGeneration(state) {
-  const panel = reportCard('Analizar clip', 'UNA SOLICITUD EXPLÍCITA');
+function clipGeneration(state, kind, sectionName) {
+  const panel = reportCard(kind === 'clip' ? 'Analizar clip' : 'Analizar una mitad', 'UNA SOLICITUD EXPLÍCITA');
   panel.classList.add('clip-generation');
   panel.append(el('p', 'chart-note', 'El análisis describe únicamente lo visible. Identidades, reloj y zonas pueden ser desconocidos. No se genera al cambiar de vista.'));
   const fields = el('div', 'clip-filters');
+  let half;
+  if (kind === 'partidos') {
+    const label = el('label', '', 'Mitad del vídeo'); half = el('select');
+    half.append(new Option('Selecciona una mitad', ''), new Option('Primera mitad', 'first'), new Option('Segunda mitad', 'second'));
+    half.value = state.half || ''; half.addEventListener('change', () => { state.half = half.value; sync(); }); label.append(half); fields.append(label);
+    panel.append(el('p', 'chart-note', 'Selecciona un vídeo de una sola mitad. El reloj de juego es aproximado y distinto de los segundos del archivo. Cada acción genera una única solicitud.'));
+  }
   const projectLabel = el('label', '', 'Proyecto'); const project = el('select'); projectLabel.append(project);
   const modelLabel = el('label', '', 'Modelo'); const model = el('select'); modelLabel.append(model);
   fields.append(projectLabel, modelLabel);
@@ -628,7 +638,7 @@ function clipGeneration(state) {
     mockLabel.append(mock); fields.append(mockLabel);
   }
   panel.append(fields, button);
-  if (state.rawError) { const raw = el('details'); raw.append(el('summary', '', 'Respuesta original no validada'), el('pre', 'report-prose', state.rawError)); panel.append(raw); }
+  if (state.rawError) { const raw = el('details'); raw.append(el('summary', '', 'Respuesta parcial o no validada'), el('pre', 'report-prose', state.rawError)); panel.append(raw); }
   function choices(select, entries, value) {
     const existing = Array.from(select.options, o => [o.value, o.textContent]);
     if (JSON.stringify(existing) !== JSON.stringify(entries)) select.replaceChildren(...entries.map(([v, t]) => new Option(t, v)));
@@ -653,7 +663,7 @@ function clipGeneration(state) {
     const fps = state.clipOptions?.fps || '';
     if (labels.fps.input.value !== fps && document.activeElement !== labels.fps.input) labels.fps.input.value = fps;
     labels.fps.input.disabled = !!current.busy || !!state.pending;
-    button.disabled = selectionPending || !!state.pending || !!current.busy || !state.filename || !current.configured || !caps?.video;
+    button.disabled = selectionPending || !!state.pending || !!current.busy || !state.filename || !current.configured || !caps?.video || (kind === 'partidos' && !state.half);
     project.disabled = model.disabled = !!current.busy || !!state.pending;
   }
   project.addEventListener('change', async () => { selectionPending = true; try { await api().profile_action('select', project.value); await refresh(); } finally { selectionPending = false; sync(); } });
@@ -666,26 +676,29 @@ function clipGeneration(state) {
     const caps = current.catalog.models.find(c => c.model === model.value);
     const data = {model:model.value};
     if (caps.thinking_levels.length) Object.assign(data, {mode:labels.mode.input.value, thinking:labels.thinking.input.value, resolution:labels.resolution.input.value, fps:labels.fps.wrapper.hidden || !labels.fps.input.value ? null : Number(labels.fps.input.value)});
-    state.pending = true; state.message = 'Iniciando análisis…'; state.rawError = ''; sync();
+    state.pending = true; state.message = 'Iniciando análisis…'; sync();
     const status = document.querySelector('#report-view > .report-status'); if (status) status.textContent = state.message;
     try {
-      if (!await api().analyze_clip(state.context, state.prompt, data)) throw Error();
+      if (!await (kind === 'clip' ? api().analyze_clip(state.context, state.prompt, data) : api().analyze_report(kind, state.context, state.prompt, data, state.half))) throw Error();
       let result;
-      do { await new Promise(resolve => setTimeout(resolve, 300)); result = await api().clip_result(); } while (result.busy);
+      do { await new Promise(resolve => setTimeout(resolve, 300)); result = await api().report_result(kind); } while (result.busy);
       if (!result.result) throw Error();
-      if (result.result.dto) {
+      if (kind === 'partidos' && result.result.dto && state.dto && result.result.dto.report.sections[0].partial) {
+        state.rawError = result.result.dto.report.sections[0].source_text;
+        state.message = 'Respuesta parcial conservada; se mantiene el informe anterior.';
+      } else if (result.result.dto) {
         state.dto = result.result.dto; state.filters = {}; state.verified = false; state.rawError = '';
-        await api().verify_media('clip', false);
+        await api().verify_media(kind, false);
         state.provenance = ['Generación', result.result.project, result.result.model, result.result.filename, result.result.finish_reason, result.result.metrics, result.result.cleanup_failed ? 'No se pudo eliminar el archivo remoto' : ''].filter(Boolean).join(' · ');
         state.message = 'Análisis recibido. Confirma la correspondencia del vídeo para reproducir eventos.';
       } else {
         state.message = result.result.error || 'No se pudo analizar el clip.';
-        state.rawError = result.result.raw || '';
+        if (result.result.raw) state.rawError = result.result.raw;
       }
     } catch (_) { state.message = 'No se pudo iniciar o completar el análisis.'; }
     finally {
       state.pending = false;
-      if (activeSection === 'clips') showSection('clips');
+      if (activeSection === sectionName) showSection(sectionName);
     }
   });
   panel.closest('#report-view')?.addEventListener('clip-media-changed', sync, {once:true});
@@ -695,6 +708,7 @@ function clipGeneration(state) {
 }
 function drawReportBody(state, root) {
   root.replaceChildren();
+  byId('report-view').classList.toggle('has-report', !!state.dto);
   if (state.dto && state.dto.report && state.dto.report.sections.length) renderReport(state.dto.report.sections[0], root, state, reportKinds[activeSection].kind);
   else { const empty = el('div', 'report-empty'); empty.append(el('span', 'empty-orbit', '✦'), el('h2', '', 'Tu próxima observación empieza aquí'), el('p', '', 'Importa un informe local o abre el ejemplo para conocer esta vista.')); root.append(empty); }
 }

@@ -80,6 +80,7 @@ class Bridge:
         self._result = None
         self._report_request = None
         self._clip_result = None
+        self._report_results = {}
         self._dialog = False
         self._configured = False
         self._status = "Listo"
@@ -268,11 +269,12 @@ class Bridge:
                 self._clip_result = {'error': ERRORS.get(error[0], 'No se pudo completar el análisis.'), 'cleanup_failed': error[1]}
             else:
                 try:
-                    dto = semantic_dto(ingest_generated_result(result, 'clip', duration_s=request['duration'], context=request['context'] or None))
+                    dto = semantic_dto(ingest_generated_result(result, request['kind'], duration_s=request['duration'], context=request['context'] or None))
                     self._clip_result = {'dto': dto, 'finish_reason': result.finish_reason, 'metrics': format_metrics(result), 'model': result.options.model, 'project': result.project_label, 'filename': request['filename'], 'cleanup_failed': result.cleanup_failed}
                 except (ReportError, ValueError, TypeError):
                     self._clip_result = {'error': 'La respuesta no cumple el contrato del informe.', 'raw': result.text, 'finish_reason': result.finish_reason}
-            self._status = 'Análisis de clip finalizado.' if not error else 'Error en el análisis de clip.'
+            self._report_results[request['kind']] = self._clip_result
+            self._status = 'Análisis finalizado.' if not error else 'Error en el análisis.'
             self._changed()
             return
         if error:
@@ -460,7 +462,7 @@ class Bridge:
                 data = stream.read(MAX_TEXT * 4 + 1)
             if len(data) > MAX_TEXT * 4:
                 raise ValueError('Too large')
-            return semantic_dto(import_text(data.decode('utf-8'), kind))
+            return semantic_dto(import_text(data.decode('utf-8'), kind, partial=(kind == 'partidos' and path.suffix.lower() == '.md')))
         except Exception:
             return {'error': 'No se pudo leer o validar el informe seleccionado.'}
         finally:
@@ -569,11 +571,25 @@ class Bridge:
         with self._lock:
             return {'busy': self._report_request is not None, 'result': self._clip_result, 'status': self._status}
 
+    def report_result(self, kind):
+        with self._lock:
+            if kind not in ('clip', 'partidos'): return None
+            return {'busy': self._report_request is not None and self._report_request['kind'] == kind, 'result': self._report_results.get(kind), 'status': self._status}
+
     def analyze_clip(self, context, instruction, data):
-        """One explicit generation using the selected local media and shared worker."""
+        return self.analyze_report('clip', context, instruction, data)
+
+    def analyze_report(self, kind, context, instruction, data, half=None):
+        """One explicit generation for one selected source and section."""
+        if kind not in ('clip', 'partidos') or (kind == 'partidos' and half not in ('first', 'second')) or (kind == 'clip' and half is not None):
+            return False
+        if kind == 'partidos':
+            if not isinstance(context, str): return False
+            context = ('Primera mitad' if half == 'first' else 'Segunda mitad') + ' · ' + context
+
         with self._lock:
             media = self._media.state()
-            if (self._dialog or self._session.busy or media['busy'] or self._media_section != 'clip'
+            if (self._dialog or self._session.busy or media['busy'] or self._media_section != kind
                     or not media['filename'] or not self._configured
                     or not isinstance(context, str) or not isinstance(instruction, str)
                     or len(context) > 20000 or len(instruction) > 20000
@@ -600,11 +616,12 @@ class Bridge:
                 finally:
                     source.close()
             label = credential.redact(profile['name']) if credential else profile['name']
-            self._report_request = {'duration': media['duration'], 'context': context, 'filename': media['filename']}
+            self._report_request = {'kind': kind, 'duration': media['duration'], 'context': context, 'filename': media['filename']}
             self._clip_result = None
+            self._report_results.pop(kind, None)
             self._phase, self._status = 'starting', 'Iniciando análisis de clip…'
             try:
-                started = self._session.start_report(source, 'clip', context, options,
+                started = self._session.start_report(source, kind, context, options,
                                                      instruction=instruction, dispatch=run, project_label=label)
             except (ReportError, ValueError, TypeError):
                 started = False
