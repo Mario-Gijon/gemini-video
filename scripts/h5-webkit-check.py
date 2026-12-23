@@ -2,6 +2,7 @@
 import os, subprocess, sys, tempfile, time, traceback, json
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
+(ROOT / "scratch" / "h5-captures").mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(ROOT))
 if '--inside' not in sys.argv:
     with tempfile.TemporaryDirectory(prefix='gv-h5-webkit-') as tmp:
@@ -38,7 +39,7 @@ def checks(window, bridge):
         def start():
             view = BrowserView.instances[window.uid].webview
             def finish(obj, result):
-                try: obj.get_snapshot_finish(result).write_to_png(str(ROOT/'docs'/'h5-captures'/name))
+                try: obj.get_snapshot_finish(result).write_to_png(str(ROOT/'scratch'/'h5-captures'/name))
                 except Exception as e: errors.append(e)
                 done.set()
             view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions.NONE, None, finish)

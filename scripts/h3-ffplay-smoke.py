@@ -8,6 +8,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
+(ROOT / "scratch" / "h3-captures").mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(ROOT))
 if '--inside' not in sys.argv:
     with tempfile.TemporaryDirectory(prefix='gv-ffplay-') as tmp:
@@ -54,7 +55,7 @@ with tempfile.TemporaryDirectory() as tmp:
         first = media.player; wait_window(); assert first.poll() is None
         time.sleep(1)
         # Capture actual window in an isolated X server; no real desktop/audio involved.
-        capture = ROOT/'docs'/'h3-captures'/'ffplay-xvfb.png'
+        capture = ROOT/'scratch'/'h3-captures'/'ffplay-xvfb.png'
         subprocess.run(['ffmpeg','-v','error','-f','x11grab','-video_size','1024x768','-i',os.environ['DISPLAY'],
                         '-frames:v','1','-y',str(capture)],check=True)
         # Compare the displayed synthetic frame with source frames. FFplay seeks

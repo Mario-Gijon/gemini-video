@@ -1,7 +1,8 @@
 import subprocess,re,sys
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
-CAPTURES = ROOT / "docs" / "h4-captures"
+(ROOT / "scratch" / "h4-captures").mkdir(parents=True, exist_ok=True)
+CAPTURES = ROOT / "scratch" / "h4-captures"
 CAPTURES.mkdir(parents=True, exist_ok=True)
 from playwright.sync_api import sync_playwright
 server=subprocess.Popen([sys.executable,'-m','gemini_video','--browser-demo'],stdout=subprocess.PIPE,text=True)

@@ -25,6 +25,7 @@ if __name__ == "__main__" and "--isolated" not in sys.argv:
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
+(ROOT / "scratch").mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(ROOT))
 
 
@@ -131,7 +132,7 @@ def main(capture=False):
                 if capture and width == 1180:
                     page.set_viewport_size({'width': 1180, 'height': 960})
                     page.evaluate("document.querySelector('.workspace').scrollTop = 0")
-                    page.screenshot(path=str(ROOT / 'docs' / 'gv-02-text-synthetic.png'))
+                    page.screenshot(path=str(ROOT / 'scratch' / 'gv-02-text-synthetic.png'))
                     page.set_viewport_size({'width': width, 'height': height})
                 text_downloads = []
                 page.on('download', lambda download: text_downloads.append(download))

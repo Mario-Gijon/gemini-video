@@ -3,6 +3,7 @@ import json, re, subprocess, sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parent.parent
+(ROOT / "scratch" / "h7-captures").mkdir(parents=True, exist_ok=True)
 server = subprocess.Popen([sys.executable,'-m','gemini_video','--browser-demo'], stdout=subprocess.PIPE, text=True)
 try:
     url = re.search(r'http://127\.0\.0\.1:\d+/',server.stdout.readline()).group()
@@ -39,13 +40,13 @@ try:
             page.get_by_role('button',name='Mostrar informe A').click(); assert page.evaluate('() => !reportState.partidos.verified')
             assert not errors and not external, (errors,external)
             assert page.evaluate('() => document.documentElement.scrollWidth <= innerWidth && document.querySelector(".workspace").scrollWidth <= document.querySelector(".workspace").clientWidth')
-            page.locator('.compare-grid').scroll_into_view_if_needed(); page.screenshot(path=str(ROOT/'docs'/'h7-captures'/f'chromium-{width}-documento.png'))
+            page.locator('.compare-grid').scroll_into_view_if_needed(); page.screenshot(path=str(ROOT/'scratch'/'h7-captures'/f'chromium-{width}-documento.png'))
             page.evaluate('''() => { const s = reportState.partidos; s.view='all'; s.filters={}; s.dto={report:{version:1,sections:[{id:'s',kind:'partidos',source_text:'',partial:false,teams:[{id:'t1',name:'Equipo A'},{id:'t2',name:'Equipo B'}],players:[{id:'p1',team_id:'t1',jersey:7},{id:'p2',team_id:'t2',jersey:7}],events:[{id:'e1',time_s:1,type:'Pase',team_id:'t1',participants:[{player_id:'p1'}]},{id:'e2',time_s:2,type:'Pase',team_id:'t2',participants:[{player_id:'p2'}]},{id:'e3',time_s:3,type:'Pase',team_id:'t1',participants:[{team_id:'t1',unknown:true}]},{id:'e4',time_s:4,type:'Pase',team_id:'t1'},{id:'e5',time_s:5,type:'Pase',team_id:'t1',participants:[{team_id:'t1',jersey:9}]}]}]}}; drawReportBody(s, document.querySelector('.report-body')); }''')
             page.locator('.report-grid .clip-filters select').nth(0).select_option('t1'); page.locator('.report-grid .clip-filters select').nth(3).select_option('7'); assert page.locator('.event').count() == 1 and page.locator('#event-e1').count() == 1
             page.locator('.report-grid .clip-filters select').nth(0).select_option('t2'); page.locator('.report-grid .clip-filters select').nth(3).select_option('7'); assert page.locator('.event').count() == 1 and page.locator('#event-e2').count() == 1
             page.locator('.report-grid .clip-filters select').nth(0).select_option('t1'); page.locator('.report-grid .clip-filters select').nth(3).select_option('9'); assert page.locator('.event').count() == 1 and page.locator('#event-e5').count() == 1
             page.locator('.report-grid .clip-filters select').nth(0).select_option(''); page.locator('.report-grid .clip-filters select').nth(3).select_option('__unknown'); assert page.locator('.event').count() == 2
-            page.locator('.timeline').scroll_into_view_if_needed(); page.screenshot(path=str(ROOT/'docs'/'h7-captures'/f'chromium-{width}-dorsal.png'))
+            page.locator('.timeline').scroll_into_view_if_needed(); page.screenshot(path=str(ROOT/'scratch'/'h7-captures'/f'chromium-{width}-dorsal.png'))
             print('Document Chromium',width,'PASS',flush=True); page.close()
         browser.close()
 finally:

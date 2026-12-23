@@ -9,6 +9,7 @@ import time
 import traceback
 
 ROOT = Path(__file__).resolve().parent.parent
+(ROOT / "scratch").mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(ROOT))
 
 
@@ -122,7 +123,7 @@ def inside(fixture, capture, default_entrypoint=False, catalog_only=False):
         from threading import Event
         done = Event()
         error = []
-        destination = ROOT / "docs" / "rv2-playground.png"
+        destination = ROOT / "scratch" / "rv2-playground.png"
         def start():
             try:
                 view = BrowserView.instances[window.uid].webview

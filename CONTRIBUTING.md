@@ -1,0 +1,7 @@
+# Desarrollo y revisión
+
+- La rama `main` es una base estable. Para cada iniciativa, acordar alcance y requisitos verificables, plan técnico y revisión de decisiones antes de implementar. Una rama descriptiva por iniciativa, no por tarea.
+- Commits pequeños por requisito verificado; ejecutar pruebas pertinentes, comprobar el diff y los recorridos reales cuando proceda. No confundir simulación offline con validación del proveedor. Revisar la iniciativa integrada antes de abrir un PR. No integrar ni desplegar sin aprobación expresa.
+- Los cambios se publican desde este checkout público, tras auditar todo el rango nuevo de commits y blobs. Usar pushes explícitos a la rama autorizada; no añadir otros remotos ni mezclar el historial de un archivo privado. Conservar código de aplicación, tests sintéticos y documentación pública; no incluir credenciales, correos privados, rutas personales, medios o informes reales, volcados ni artefactos generados.
+- `.gitignore` es una defensa adicional, no un sustituto de la revisión de objetos Git. Si un archivo sensible ya estuvo en un commit, retirarlo del árbol actual no lo retira de la historia. No forzar su publicación ni reescribir otro checkout sin aprobación.
+- Los resultados de la revisión, evidencias privadas y requisitos se registran en la planificación autorizada, fuera de este repositorio. No activar servicios ni gastar cuota de Gemini para pruebas rutinarias: utilizar fixtures y el modo simulado.
