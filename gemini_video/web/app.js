@@ -150,10 +150,13 @@ function actions() {
   byId('analyze').disabled = !current || current.busy || !current.configured
     || modelPending || !caps || (current.filename && !caps.video) || !byId('prompt').value.trim();
 }
+function optionLabel(value) {
+  return ({AGENTIC:'Adaptativo', STATIC:'Muestreo fijo', AUTO:'Automático', DEFAULT:'Estándar', HIGH:'Alto', MEDIUM:'Medio', LOW:'Bajo', MINIMAL:'Mínimo', NONE:'Sin razonamiento'})[value] || value;
+}
 function fill(id, values, selected) {
   byId(id).replaceChildren(...values.map(value => {
     const option = document.createElement('option');
-    option.value = value; option.textContent = value; return option;
+    option.value = value; option.textContent = optionLabel(value); return option;
   }));
   byId(id).value = selected;
 }
@@ -174,7 +177,8 @@ function apply(state) {
   if (state.revision !== revision) {
     revision = state.revision;
     byId('demo').hidden = !state.demo;
-    byId('access').textContent = state.access;
+    byId('access').textContent = state.configured ? '' : (state.access?.includes('no es segura') ? state.access : 'Añade un proyecto en Ajustes para empezar.');
+    byId('access').hidden = !!state.configured;
     byId('filename').textContent = state.filename || 'Ningún vídeo seleccionado';
     byId('input-kind').textContent = state.filename ? 'Entrada de vídeo' : 'Entrada de texto';
     byId('video-help').textContent = state.filename ? 'Puedes cambiar o retirar el vídeo' : 'Vídeo opcional · Arrástralo aquí o selecciónalo';
@@ -188,9 +192,8 @@ function apply(state) {
       byId('video-help').textContent = 'Este modelo solo admite texto aquí. Retira el vídeo o elige otro modelo.';
     }
     byId('update-models').disabled = !state.configured || state.catalog.loading || state.busy;
-    byId('model-status').textContent = state.catalog.status || (state.catalog.loaded
-      ? 'Catálogo del proyecto cargado.' : 'Modelo predeterminado disponible sin consultar el catálogo.');
-    byId('prompt').placeholder = state.filename ? 'Describe qué quieres analizar en el vídeo…' : 'Escribe una instrucción…';
+    byId('model-status').textContent = state.catalog.status || '';
+    byId('prompt').placeholder = state.filename ? '¿Qué quieres saber sobre el vídeo?' : 'Escribe tu pregunta…';
     byId('status').textContent = state.status;
     byId('choose').disabled = state.busy;
     byId('settings').disabled = false;
@@ -209,7 +212,7 @@ function apply(state) {
       outputState = 'result';
       byId('metrics').textContent = state.result.metrics;
       const warnings = [];
-      if (state.result.partial) warnings.push('Respuesta parcial · Se alcanzó MAX_TOKENS. No se reintentará automáticamente.');
+      if (state.result.partial) warnings.push('La respuesta está incompleta porque alcanzó el límite de longitud.');
       if (state.result.cleanup_failed) warnings.push('No se pudo eliminar el archivo remoto.');
       byId('warning').textContent = warnings.join('\n');
       byId('warning').hidden = !warnings.length;
@@ -350,20 +353,24 @@ function reportCard(title, subtitle) {
   if (subtitle) header.append(el('span', 'card-caption', subtitle));
   card.append(header); return card;
 }
+function isStructuredText(value) {
+  const text = String(value || '').trim().replace(/^```(?:json)?\s*/i, '');
+  return /^\s*(?:\{|\[\s*(?:\{|["\d-]|true\b|false\b|null\b))/.test(text);
+}
 function renderReport(section, root, state, kind) {
   if (kind === 'clip' && section.advanced_clip) {
     const data = section.advanced_clip;
     const panel = el('div', 'report-content');
-    const overview = reportCard('Lectura táctica', section.partial ? 'PARCIAL' : 'INFORME');
+    const overview = reportCard('Lectura táctica');
     if (section.partial) overview.append(el('p', 'partial-banner', 'Respuesta parcial · La evidencia puede estar incompleta.'));
     const prose = el('div', 'report-prose');
     if (data.report_markdown) renderMarkdown(data.report_markdown, prose);
     else prose.textContent = 'Sin narrativa disponible.';
     overview.append(prose);
-    if (data.metadata?.coverage) overview.append(el('p', 'chart-note', 'Cobertura indicada · ' + data.metadata.coverage));
+    if (data.metadata?.coverage) overview.append(el('p', 'chart-note', 'Alcance del análisis: ' + data.metadata.coverage));
     if (data.limitations?.length) overview.append(el('p', 'limitations', data.limitations.join(' · ')));
     if (data.custom_answer_markdown) {
-      const answer = reportCard('Respuesta al foco');
+      const answer = reportCard('Tu pregunta');
       const content = el('div', 'report-prose'); renderMarkdown(data.custom_answer_markdown, content);
       answer.append(content); panel.append(answer);
     }
@@ -374,14 +381,13 @@ function renderReport(section, root, state, kind) {
   const players = new Map((section.players || []).map(x => [x.id, x]));
   const events = new Map((section.events || []).map(x => [x.id, x]));
   const panel = el('div', 'report-content');
-  const overview = reportCard('Lectura general', section.partial ? 'PARCIAL' : 'INFORME');
+  const overview = reportCard('Lectura general');
   if (section.partial) overview.append(el('div', 'partial-banner', 'Informe parcial · La evidencia puede estar incompleta.'));
   const narrative = section.narrative || [];
-  if (narrative.length) narrative.forEach(n => overview.append(el('p', 'report-prose', n.text)));
-  else if (section.source_text) overview.append(el('p', 'report-prose', section.source_text));
-  else overview.append(el('p', 'report-prose muted', 'Sin narrativa disponible.'));
-  if (state.provenance) overview.append(el('p', 'chart-note', state.provenance));
-  if (narrative.length && section.source_text) { const raw = el('details'); raw.append(el('summary', '', 'Respuesta original'), el('pre', 'report-prose', section.source_text)); overview.append(raw); }
+  const readable = narrative.filter(n => !isStructuredText(n.text));
+  if (readable.length) readable.forEach(n => overview.append(el('p', 'report-prose', n.text)));
+  else if (section.source_text && !isStructuredText(section.source_text)) { const prose=el('div','report-prose'); renderMarkdown(section.source_text,prose); overview.append(prose); }
+  else overview.append(el('p', 'report-prose muted', 'No hay una lectura disponible. El contenido original se conserva en el informe guardado.'));
   if (section.context) overview.append(el('p', 'limitations', 'Contexto: ' + section.context));
   if (section.coverage) { const coverage = el('div', 'coverage'); coverage.append(el('b', '', 'Cobertura'), el('span', '', section.coverage)); overview.append(coverage); }
   if (section.limitations && section.limitations.length) overview.append(el('p', 'limitations', 'Limitaciones: ' + section.limitations.join(' · ')));
@@ -507,7 +513,7 @@ function renderReport(section, root, state, kind) {
       if (finding.confidence) item.append(el('p', 'chart-note', 'Confianza: ' + finding.confidence));
       if (finding.limitations && finding.limitations.length) item.append(el('p', 'chart-note', 'Limitaciones: ' + finding.limitations.join(' · ')));
       const refs = (finding.refs || []).map(id => events.get(id)).filter(Boolean);
-      if (refs.length) { const links = el('small', 'evidence-links', 'Evidencia · '); refs.forEach((event, index) => { if (index) links.append(document.createTextNode(' / ')); const link = el('a', '', event.id + ' · ' + stamp(event.time_s)); link.href = '#event-' + event.id; link.addEventListener('click', () => { if (state.filters && Object.values(state.filters).some(Boolean)) { state.filters = {}; drawReportBody(state, root); setTimeout(() => document.getElementById('event-' + event.id)?.scrollIntoView(), 0); } }); links.append(link); }); item.append(links); }
+      if (refs.length) { const links = el('small', 'evidence-links', 'Evidencia · '); refs.forEach((event, index) => { if (index) links.append(document.createTextNode(' / ')); const link = el('a', '', event.type + ' · ' + stamp(event.time_s)); link.href = '#event-' + event.id; link.addEventListener('click', () => { if (state.filters && Object.values(state.filters).some(Boolean)) { state.filters = {}; drawReportBody(state, root); setTimeout(() => document.getElementById('event-' + event.id)?.scrollIntoView(), 0); } }); links.append(link); }); item.append(links); }
       insights.append(item);
     }
     side.append(insights);
@@ -529,7 +535,7 @@ function playerCard(section, state) {
   card.append(el('h3', '', 'Evidencia observada'));
   const supported = (section.attributes || []).filter(a => (a.evidence_ids || []).length);
   if (!supported.length) card.append(el('p', '', 'Sin atributos vinculados a eventos en este informe.'));
-  supported.forEach(a => card.append(el('p', '', a.name + ' · ' + a.justification + ' [' + a.evidence_ids.join(', ') + ']')));
+  supported.forEach(a => card.append(el('p', '', a.name + ' · ' + a.justification)));
   card.append(el('p', 'player-card-note', 'Muestra limitada y posible sesgo de selección. La ausencia de acciones negativas no demuestra capacidad.'));
   const button = el('button', 'secondary', 'Exportar tarjeta SVG'); const status = el('p', 'player-card-note'); status.setAttribute('role','status');
   button.addEventListener('click', async () => { button.disabled = true; try { const result = await api().save_player_card(state.dto.report, identity); status.textContent = result.saved ? 'Tarjeta guardada.' : result.cancelled ? 'Guardado cancelado.' : result.error; } catch (_) { status.textContent = 'No se pudo guardar la tarjeta.'; } finally { button.disabled = false; } });
@@ -565,7 +571,7 @@ function showSection(name) {
   const badge = el('div', 'hero-badge'); badge.append(el('span', 'badge-icon', '✦'), el('span', '', 'TU ESPACIO DE\nOBSERVACIÓN'));
   hero.append(intro, badge); root.append(hero);
   const toolbar = el('div', 'report-toolbar');
-  const summary = el('div'); summary.append(el('strong', '', 'Informes locales'), el('p', '', 'Abre un informe o explora un ejemplo sintético.'));
+  const summary = el('div'); summary.append(el('strong', '', 'Informes locales'), el('p', '', 'Abre un análisis anterior.'));
   const buttons = el('div', 'toolbar-buttons');
   const example = el('button', 'secondary', 'Ver ejemplo');
   const open = el('button', 'primary', 'Importar informe');
@@ -604,13 +610,14 @@ function showSection(name) {
   open.addEventListener('click', () => loadReport(true));
   buttons.append(example, open);
   if (state.dto && state.documentId) {
-    const save = el('button', 'secondary', 'Guardar informe e intentos');
-    save.addEventListener('click', async () => { save.disabled = true; try { const indexes = (state.attempts || []).map(a => a.documentIndex).filter(Number.isInteger); const result = await api().save_document(config.kind, state.documentId, indexes, state.lineageId || null); state.message = result.saved ? 'Informe e intentos guardados.' : result.cancelled ? 'Guardado cancelado.' : result.error; message.textContent = state.message; } catch (_) { message.textContent = 'No se pudo guardar.'; } finally { save.disabled = false; } });
+    const save = el('button', 'secondary', 'Guardar informe');
+    save.addEventListener('click', async () => { save.disabled = true; try { const indexes = (state.attempts || []).map(a => a.documentIndex).filter(Number.isInteger); const result = await api().save_document(config.kind, state.documentId, indexes, state.lineageId || null); state.message = result.saved ? 'Informe guardado.' : result.cancelled ? 'Guardado cancelado.' : result.error; message.textContent = state.message; } catch (_) { message.textContent = 'No se pudo guardar.'; } finally { save.disabled = false; } });
     buttons.append(save);
   }
   toolbar.append(summary, buttons); root.append(toolbar, message);
-  const compare = reportCard('Comparar resultados guardados', 'DOS ARCHIVOS ELEGIDOS EXPLÍCITAMENTE');
-  compare.append(el('p', 'chart-note', 'Abre A y B por separado. Los datos se muestran como fueron guardados; el cargo real es desconocido.'));
+  const compare = el('details','report-card report-compare');
+  compare.open = !!state.compare;
+  compare.append(el('summary','','Comparar dos análisis guardados'));
   const compareButtons = el('div', 'toolbar-buttons');
   for (const slot of ['A', 'B']) {
     const button = el('button', 'secondary', 'Abrir ' + slot);
@@ -628,20 +635,19 @@ function showSection(name) {
   compare.append(compareButtons);
   const columns = el('div', 'compare-grid');
   for (const slot of ['A', 'B']) {
-    const column = reportCard('Resultado ' + slot, state.compare?.[slot] ? 'ARCHIVO VALIDADO' : 'SIN ABRIR');
+    const column = reportCard('Resultado ' + slot, state.compare?.[slot] ? '' : 'Sin abrir');
     const loaded = state.compare?.[slot];
     if (loaded) {
       const doc = loaded.document, currentReport = doc.current, section = currentReport.report.sections[0];
       const result = currentReport.result, p = result?.provenance, m = p?.metadata;
-      column.append(el('p', 'chart-note', 'Origen: ' + ({generated:'Generado', imported:'Importado', example:'Ejemplo sintético'}[currentReport.origin]) + ' · Intentos guardados: ' + doc.attempts.length + (section.partial ? ' · PARCIAL' : '')));
+      if (section.partial) column.append(el('p','partial-banner','Análisis incompleto.'));
       if (m) {
         const identity = p.identity ? [p.identity.name, p.identity.team, p.identity.jersey && ('#' + p.identity.jersey), p.identity.position].filter(Boolean).join(' · ') : '';
-        column.append(el('p', 'chart-note', [p.source_basename, 'Solicitud: ' + p.created_at, p.source_mtime ? 'Modificado: ' + p.source_mtime : 'Modificación desconocida', p.half || '', identity, m.project || 'Proyecto desconocido', m.finish_reason].filter(Boolean).join(' · ')));
-        column.append(el('p', 'chart-note', 'Modelo: ' + m.options.model + ' · Tokens: ' + (m.usage.total_token_count ?? 'sin dato') + ' · Estimación histórica no verificada; cargo real desconocido'));
-        for (const [label, value] of [['Foco explícito', result.focus === undefined ? (p.focus === undefined ? 'No disponible en este archivo' : p.focus) : result.focus], ['Modelo y ajustes efectivos', m.options], ['Métricas comunicadas', m.usage], ['Estimación histórica no verificada (USD)', m.cost_estimate], ['Tiempos (segundos)', m.seconds]]) { const details = el('details'); details.append(el('summary', '', label), el('pre', 'report-prose', JSON.stringify(value, null, 2))); column.append(details); }
-      } else column.append(el('p', 'chart-note', 'Modelo, ajustes, métricas y fuente de generación desconocidos.'));
-      const raw = el('details'); raw.append(el('summary', '', 'Respuesta original'), el('pre', 'report-prose', section.source_text)); column.append(raw);
-      if (doc.attempts.length) { const attempts = el('details'); attempts.append(el('summary', '', 'Intentos guardados por separado')); doc.attempts.forEach((attempt, i) => { const entry = el('details'); entry.append(el('summary', '', 'Intento ' + (i + 1)), el('pre', 'report-prose', JSON.stringify(attempt, null, 2))); attempts.append(entry); }); column.append(attempts); }
+        column.append(el('p', 'chart-note', [p.source_basename, identity, m.project, m.options?.model].filter(Boolean).join(' · ')));
+        const stats=el('details'); stats.append(el('summary','','Uso, coste y tiempo'),el('p','report-prose',clipMetricText(m))); column.append(stats);
+      }
+      if (section.narrative?.length) for (const n of section.narrative) { if (!isStructuredText(n.text)) column.append(el('p','report-prose',n.text)); }
+      else if (section.source_text && !isStructuredText(section.source_text)) { const prose=el('div','report-prose');renderMarkdown(section.source_text,prose);column.append(prose); }
       const use = el('button', 'secondary', 'Mostrar informe ' + slot);
       use.addEventListener('click', async () => {
         state.dto = loaded.dto; state.documentId = loaded.document_id; state.lineageId = loaded.document_id; state.loadedAttempts = doc.attempts; state.attempts = []; state.cardIdentity = p?.identity || null;
@@ -655,8 +661,8 @@ function showSection(name) {
     columns.append(column);
   }
   compare.append(columns); root.append(compare);
-  const context = el('details', 'context-box'); const title = el('summary', '', 'Preparar contexto'); context.append(title, el('p', '', 'Contexto y foco acompañan al vídeo en una única solicitud explícita.'));
-  context.open = true;
+  const context = el('details', 'context-box'); const title = el('summary', '', 'Información del análisis'); context.append(title);
+  context.open = name === 'jugadores';
   if (name === 'jugadores') {
     const identity = el('div', 'clip-filters');
     state.identity ||= {name:'', team:'', jersey:'', position:''};
@@ -667,7 +673,7 @@ function showSection(name) {
     context.append(identity);
   }
   const contextGrid = el('div', 'context-grid');
-  for (const [field, label, placeholder] of [['context', config.context, config.placeholder], ['prompt', 'Instrucción de trabajo', '¿Qué te gustaría investigar?']]) {
+  for (const [field, label, placeholder] of [['context', config.context, config.placeholder], ['prompt', 'Qué quieres observar (opcional)', '¿Qué te gustaría investigar?']]) {
     const wrapper = el('label', '', label); const input = el('textarea'); input.rows = 2; input.placeholder = placeholder; input.value = state[field]; input.addEventListener('input', () => { state[field] = input.value; }); wrapper.append(input); contextGrid.append(wrapper);
   }
   context.append(contextGrid); root.append(context);
@@ -678,9 +684,9 @@ function showSection(name) {
 }
 function mediaPanel(kind, state) {
   if (!['partidos', 'jugador'].includes(kind)) throw Error('Sección de vídeo no válida.');
-  const panel = reportCard('Vídeo local', 'RECORTE EN SEGUNDOS DEL ARCHIVO');
+  const panel = reportCard('Vídeo');
   panel.classList.add('media-panel');
-  panel.append(el('p', 'chart-note', 'Reproducción local en una ventana FFplay independiente. El inicio puede saltar al fotograma clave anterior al tiempo solicitado. Pausa con la barra espaciadora y desplázate con las flechas en esa ventana. El informe no verifica la identidad del vídeo.'));
+  panel.append(el('p', 'chart-note', 'El vídeo se abre en una ventana aparte. Comprueba que corresponde al informe antes de saltar a una jugada.'));
   const choose = el('button', 'secondary', 'Seleccionar vídeo');
   const name = el('p', 'media-name', 'Ningún vídeo seleccionado.');
   const playerControls = el('div', 'media-controls');
@@ -700,12 +706,12 @@ function mediaPanel(kind, state) {
     wrapper.append(field); controls.append(wrapper); return field;
   }
   const start = input('Inicio (s)'); const end = input('Fin (s)');
-  const trim = el('button', 'primary', 'Guardar recorte MP4');
+  const trim = el('button', 'primary', 'Guardar fragmento de vídeo');
   const cancel = el('button', 'secondary', 'Cancelar operación');
   controls.append(trim, cancel);
   const status = el('p', 'report-status'); status.setAttribute('role', 'status');
   const progress = el('progress'); progress.max = 1; progress.hidden = true;
-  const extra = el('details', 'media-tools'); extra.append(el('summary', '', 'Compilación y división manual'));
+  const extra = el('details', 'media-tools'); extra.append(el('summary', '', 'Unir o dividir fragmentos'));
   extra.append(el('p', 'chart-note', 'Una sola fuente · añade hasta 20 intervalos en el orden deseado, máximo una hora total. Se permiten solapamientos y repeticiones. La división prepara dos recortes que debes guardar por separado.'));
   const extraButtons = el('div', 'toolbar-buttons');
   const addRange = el('button', 'secondary', 'Añadir intervalo'); const compile = el('button', 'primary', 'Guardar compilación MP4');
@@ -777,16 +783,16 @@ function mediaPanel(kind, state) {
   return panel;
 }
 function clipGeneration(state, kind, sectionName) {
-  const panel = reportCard(kind === 'clip' ? 'Analizar clip' : kind === 'jugador' ? 'Analizar jugador' : 'Analizar una mitad', 'UNA SOLICITUD EXPLÍCITA');
+  const panel = reportCard(kind === 'clip' ? 'Analizar clip' : kind === 'jugador' ? 'Analizar jugador' : 'Analizar una mitad', '');
   panel.classList.add('clip-generation');
-  panel.append(el('p', 'chart-note', 'El análisis describe únicamente lo visible. Identidades, reloj y zonas pueden ser desconocidos. No se genera al cambiar de vista.'));
+  panel.append(el('p', 'chart-note', 'El análisis se limita a lo que se puede apreciar en el vídeo.'));
   const fields = el('div', 'clip-filters');
   let half;
   if (kind === 'partidos') {
     const label = el('label', '', 'Mitad del vídeo'); half = el('select');
     half.append(new Option('Selecciona una mitad', ''), new Option('Primera mitad', 'first'), new Option('Segunda mitad', 'second'));
     half.value = state.half || ''; half.addEventListener('change', () => { state.half = half.value; sync(); }); label.append(half); fields.append(label);
-    panel.append(el('p', 'chart-note', 'Selecciona un vídeo de una sola mitad. El reloj de juego es aproximado y distinto de los segundos del archivo. Cada acción genera una única solicitud.'));
+    panel.append(el('p', 'chart-note', 'Selecciona un vídeo de una sola mitad. El reloj de partido es aproximado.'));
   }
   const projectLabel = el('label', '', 'Proyecto'); const project = el('select'); projectLabel.append(project);
   const modelLabel = el('label', '', 'Modelo'); const model = el('select'); modelLabel.append(model);
@@ -806,9 +812,14 @@ function clipGeneration(state, kind, sectionName) {
     mockLabel.append(mock); fields.append(mockLabel);
   }
   panel.append(fields, button);
-  if (state.loadedAttempts?.length) { const saved = el('details'); saved.append(el('summary', '', 'Intentos abiertos del documento')); state.loadedAttempts.forEach((attempt, i) => { const item = el('details'); item.append(el('summary', '', 'Intento guardado ' + (i + 1)), el('pre', 'report-prose', JSON.stringify(attempt, null, 2))); saved.append(item); }); panel.append(saved); }
-  if (state.attempts?.length) { const history = el('details'); history.append(el('summary', '', 'Intentos de generación')); for (const attempt of state.attempts) { history.append(el('p', 'chart-note', attempt.provenance)); if (Number.isInteger(attempt.index)) { const save = el('button', 'secondary', 'Guardar este intento'); const status = el('span', 'chart-note'); save.addEventListener('click', async () => { save.disabled = true; try { const result = await api().save_attempt(kind, attempt.index); status.textContent = result.saved ? ' Resultado guardado.' : result.cancelled ? ' Guardado cancelado.' : ' ' + result.error; } catch (_) { status.textContent = ' No se pudo guardar.'; } finally { save.disabled = false; } }); history.append(save, status); } if (attempt.raw) { const raw = el('details'); raw.append(el('summary', '', 'Respuesta parcial o no validada'), el('pre', 'report-prose', attempt.raw)); history.append(raw); } } panel.append(history); }
-  if (state.rawError) { const raw = el('details'); raw.append(el('summary', '', 'Respuesta parcial o no validada'), el('pre', 'report-prose', state.rawError)); panel.append(raw); }
+  if (state.attempts?.some(a=>Number.isInteger(a.index))) {
+    const history=el('details');history.append(el('summary','','Guardar un intento anterior'));
+    state.attempts.forEach((attempt,i)=>{if(!Number.isInteger(attempt.index))return;
+      const save=el('button','secondary','Guardar análisis '+(i+1)),status=el('span','report-status');
+      save.addEventListener('click',async()=>{save.disabled=true;try{const result=await api().save_attempt(kind,attempt.index);status.textContent=result.saved?'Guardado.':result.cancelled?'Guardado cancelado.':result.error;}catch(_){status.textContent='No se pudo guardar.';}finally{save.disabled=false;}});
+      history.append(save,status);
+    });panel.append(history);
+  }
   function choices(select, entries, value) {
     const existing = Array.from(select.options, o => [o.value, o.textContent]);
     if (JSON.stringify(existing) !== JSON.stringify(entries)) select.replaceChildren(...entries.map(([v, t]) => new Option(t, v)));
@@ -825,7 +836,7 @@ function clipGeneration(state, kind, sectionName) {
       const previous = state.clipOptions?.[id];
       const selected = choices.includes(previous) ? previous : (choices.includes(id === 'mode' ? 'AGENTIC' : 'HIGH') ? (id === 'mode' ? 'AGENTIC' : 'HIGH') : choices[0] || '');
       const existing = Array.from(item.input.options, o => o.value);
-      if (JSON.stringify(existing) !== JSON.stringify(choices)) item.input.replaceChildren(...choices.map(x => new Option(x,x)));
+      if (JSON.stringify(existing) !== JSON.stringify(choices)) item.input.replaceChildren(...choices.map(x => new Option(optionLabel(x),x)));
       if (item.input.value !== selected) item.input.value = selected;
       item.input.disabled = !!current.busy || !!state.pending;
     }
@@ -865,10 +876,11 @@ function clipGeneration(state, kind, sectionName) {
         state.attemptProvenance = ''; state.dto = result.result.dto; state.documentId = result.result.document_id; state.filters = {}; state.verified = false; state.rawError = '';
         await api().verify_media(kind, false);
         state.provenance = ['Generación', result.result.project, result.result.model, result.result.filename, result.result.finish_reason, result.result.metrics, result.result.cleanup_failed ? 'No se pudo eliminar el archivo remoto' : ''].filter(Boolean).join(' · ');
-        state.message = 'Análisis recibido. Confirma la correspondencia del vídeo para reproducir eventos.';
+        state.message = 'Análisis listo. Confirma que el vídeo corresponde al informe.';
+        if (result.result.cleanup_failed) state.message += ' No se pudo eliminar la copia remota del vídeo.';
       } else {
         state.attemptProvenance = ['Último intento', result.result.project, result.result.model, result.result.filename, result.result.finish_reason, result.result.metrics].filter(Boolean).join(' · ');
-        state.message = result.result.error || 'No se pudo analizar el clip.';
+        state.message = result.result.error || 'No se pudo completar el análisis.';
         if (result.result.raw) state.rawError = result.result.raw;
       }
     } catch (_) { state.message = 'No se pudo iniciar o completar el análisis.'; }
@@ -887,7 +899,7 @@ function drawReportBody(state, root) {
   root.replaceChildren();
   byId('report-view').classList.toggle('has-report', !!state.dto);
   if (state.dto && state.dto.report && state.dto.report.sections.length) renderReport(state.dto.report.sections[0], root, state, reportKinds[activeSection].kind);
-  else { const empty = el('div', 'report-empty'); empty.append(el('span', 'empty-orbit', '✦'), el('h2', '', 'Tu próxima observación empieza aquí'), el('p', '', 'Importa un informe local o abre el ejemplo para conocer esta vista.')); root.append(empty); }
+  else { const empty = el('div', 'report-empty'); empty.append(el('span', 'empty-orbit', '✦'), el('h2', '', 'Todavía no hay un análisis'), el('p', '', 'Selecciona un vídeo para analizarlo o abre un informe guardado.')); root.append(empty); }
 }
 document.querySelectorAll('.nav').forEach(button => button.addEventListener('click', () => showSection(button.dataset.section)));
 
@@ -922,7 +934,8 @@ function mountClips() {
   root.classList.remove('half-workspace', 'has-report');
   root.replaceChildren();
   const page = el('div', 'clip-workspace');
-  page.append(el('h1', 'clip-title', 'Clips'));
+  const clipHeader = el('div','clip-header');
+  clipHeader.append(el('h1','clip-title','Clips'));page.append(clipHeader);
   const stage = el('section', 'clip-stage');
   const dropZone = el('div', 'clip-drop'); dropZone.id = 'clip-drop';
   const choose = el('button', 'primary', 'Seleccionar vídeo…');
@@ -949,7 +962,7 @@ function mountClips() {
   const clear = el('button', 'secondary', 'Retirar');
   fileInfo.append(fileName, change, clear);
   const playerStatus = el('p', 'clip-player-status'); playerStatus.setAttribute('role','status');
-  const fallback = el('button', 'secondary', 'Abrir en FFplay'); fallback.hidden = true;
+  const fallback = el('button', 'secondary', 'Abrir reproductor externo'); fallback.hidden = true;
   playerArea.append(screen, controls, fileInfo, playerStatus, fallback);
   stage.append(playerArea, dropZone);
   page.append(stage);
@@ -957,7 +970,7 @@ function mountClips() {
   const saved = el('div', 'clip-saved-slot');
   const body = el('div', 'clip-results');
   const footer = el('div', 'clip-footer');
-  page.append(setup, saved, body, footer); root.append(page);
+  clipHeader.append(saved); page.append(setup, body, footer); root.append(page);
   let selection = null, previewUrl = null, failed = false, disposed = false, lastVerified = false, lastAssociation = '';
   let refreshPending = false, busyMedia = false, frame = null;
   const safeTime = () => Number.isFinite(video.currentTime) ? video.currentTime : 0;
@@ -1015,7 +1028,7 @@ function mountClips() {
     if (data.synthetic && state.filename) playerStatus.textContent = 'Vista previa sintética del navegador.';
     if (!url && state.filename && !state.sourceChanged) {
       failed = true; controls.hidden = true; fallback.hidden = false;
-      playerStatus.textContent = 'Vista integrada no disponible. Puedes abrir el vídeo con FFplay.';
+      playerStatus.textContent = 'No se puede reproducir aquí. Prueba el reproductor externo.';
     }
     if (changed || lastVerified !== state.verified || lastAssociation !== state.association) {
       lastVerified = state.verified; lastAssociation = state.association;
@@ -1083,14 +1096,14 @@ function mountClips() {
   video.addEventListener('error', () => {
     if (!previewUrl || disposed) return;
     failed = true; controls.hidden = true; fallback.hidden = false;
-    playerStatus.textContent = 'Este códec no se pudo reproducir en WebKit. Puedes probar FFplay.';
+    playerStatus.textContent = 'Este vídeo no se puede reproducir aquí. Prueba el reproductor externo.';
   });
   fallback.addEventListener('click', async () => {
     try {
       const t = Math.min(safeTime(), Math.max(0, (state.duration || 0) - .01));
       const ok = await api().play_media('clip', t, false);
-      playerStatus.textContent = ok ? 'FFplay iniciado. Usa sus controles en la ventana externa.' : 'No se pudo iniciar FFplay.';
-    } catch (_) { playerStatus.textContent = 'No se pudo iniciar FFplay.'; }
+      playerStatus.textContent = ok ? 'Vídeo abierto en otra ventana.' : 'No se pudo abrir el reproductor.';
+    } catch (_) { playerStatus.textContent = 'No se pudo abrir el reproductor.'; }
   });
   clipMount = {state, seek, time: safeTime, dispose() {
     disposed = true; clearInterval(timer); if (frame !== null) cancelAnimationFrame(frame);
@@ -1106,14 +1119,14 @@ function drawClipSetup(state, root) {
   root.replaceChildren();
   const card = el('section', 'clip-section');
   const details = el('details', 'clip-config'); details.open = state.configOpen !== false;
-  const summary = el('summary', '', state.lastSetup ? 'Configuración · ' + state.lastSetup : 'Configuración del análisis');
+  const summary = el('summary', '', 'Ajustes del análisis');
   details.append(summary);
   const fields = el('div', 'clip-fields');
   const field = (label, node) => { const wrap = el('label', '', label); wrap.append(node); fields.append(wrap); return wrap; };
   const project = el('select'), model = el('select');
   field('Proyecto', project); field('Modelo', model);
   const inputs = {};
-  for (const [id, label] of [['mode','Procesamiento'],['thinking','Razonamiento'],['resolution','Resolución'],['fps','FPS opcionales']]) {
+  for (const [id, label] of [['mode','Modo de análisis'],['thinking','Razonamiento'],['resolution','Resolución'],['fps','Fotogramas por segundo (opcional)']]) {
     const node = el(id === 'fps' ? 'input' : 'select');
     if (id === 'fps') { node.type = 'number'; node.min = '0.001'; node.max = '24'; node.step = 'any'; node.placeholder = 'Sin especificar'; }
     inputs[id] = {node, wrap:field(label, node)};
@@ -1121,22 +1134,24 @@ function drawClipSetup(state, root) {
   details.append(fields);
   details.addEventListener('toggle', () => { if (details.isConnected) state.configOpen = details.open; });
   const extra = el('details', 'clip-extra'); extra.open = !!state.extraOpen;
-  extra.append(el('summary', '', 'Instrucciones adicionales (opcionales)'));
-  for (const [key,label,placeholder] of [['context','Contexto','Información que ayude a interpretar la secuencia…'],['prompt','Foco','Qué quieres investigar…']]) {
+  extra.append(el('summary', '', 'Qué quieres observar (opcional)'));
+  for (const [key,label,placeholder] of [['context','Contexto','Por ejemplo: minuto, equipos o situación de partido…'],['prompt','Pregunta','Por ejemplo: ¿cómo se genera la ocasión?']]) {
     const wrap = el('label', '', label); const input = el('textarea'); input.rows = 2; input.maxLength = 20000; input.placeholder = placeholder; input.value = state[key] || '';
     input.addEventListener('input', () => { state[key] = input.value; }); wrap.append(input); extra.append(wrap);
   }
   extra.addEventListener('toggle', () => { if (extra.isConnected) state.extraOpen = extra.open; });
   const action = el('div', 'clip-action');
   const trackingLabel = el('label', '', 'Generar tracking');
-  trackingLabel.title = 'Añade la solicitud de muestras estimadas de jugadores y balón cada segundo. No garantiza una frecuencia fija ni tracking preciso.';
+  trackingLabel.title = 'Pide a Gemini posiciones aproximadas de jugadores y balón. Puede consumir más cuota.';
   const tracking = el('input'); tracking.type = 'checkbox'; tracking.checked = !!state.generateTracking;
-  tracking.addEventListener('change', () => { state.generateTracking = tracking.checked; });
+  const trackingHelp=el('span','tracking-help','Posiciones aproximadas de jugadores y balón. Puede aumentar el consumo.');
+  trackingHelp.id='clip-tracking-help';trackingHelp.hidden=!tracking.checked;tracking.setAttribute('aria-describedby',trackingHelp.id);
+  tracking.addEventListener('change', () => { state.generateTracking = tracking.checked;trackingHelp.hidden=!tracking.checked; });
   trackingLabel.prepend(tracking);
   const analyze = el('button', 'primary', state.dto ? 'Analizar de nuevo' : 'Analizar clip');
   const status = el('span', 'report-status', state.message); status.setAttribute('role','status');
   const progress = el('progress'); progress.hidden = true;
-  action.append(trackingLabel, analyze, progress, status); card.append(details, extra, action); root.append(card);
+  action.append(trackingLabel, analyze, trackingHelp, progress, status); card.append(details, extra, action); root.append(card);
   let selecting = false;
   function choices(node, entries, value) {
     const existing = Array.from(node.options, o => [o.value, o.textContent]);
@@ -1157,12 +1172,15 @@ function drawClipSetup(state, root) {
     ]) {
       const item = inputs[id], old = state.clipOptions?.[id];
       const selected = values.includes(old) ? old : values.includes(preferred) ? preferred : values[0] || '';
-      choices(item.node, values.map(v => [v,v]), selected);
+      choices(item.node, values.map(v => [v,optionLabel(v)]), selected);
       item.wrap.hidden = !values.length;
     }
     const fps = inputs.fps, fpsAllowed = !!caps?.modes[inputs.mode.node.value]?.fps;
     fps.wrap.hidden = !fpsAllowed;
     if (document.activeElement !== fps.node) fps.node.value = state.clipOptions?.fps || '';
+    const projectName=current.profiles.find(p=>p.id===current.selected)?.name;
+    const summaryText='Ajustes del análisis'+(projectName?' · '+projectName:'');
+    if(summary.textContent!==summaryText)summary.textContent=summaryText;
     const locked = selecting || state.pending || !!current.busy;
     project.disabled = model.disabled = locked;
     tracking.disabled = locked;
@@ -1173,7 +1191,7 @@ function drawClipSetup(state, root) {
     if (state.pending) {
       const elapsed = Math.max(0, Math.floor((Date.now() - state.startedAt) / 1000));
       status.textContent = (current.status || 'Analizando…') + ' · ' + stamp(elapsed);
-    } else status.textContent = state.message || '';
+    } else status.textContent = state.message || (!current.configured ? 'Elige un proyecto en Ajustes del análisis.' : !state.filename ? 'Selecciona un vídeo para empezar.' : !caps?.video ? 'Elige un modelo compatible con vídeo.' : '');
     state.setupData = () => {
       const data = {model:model.value};
       if (caps?.thinking_levels.length) Object.assign(data, {
@@ -1222,7 +1240,8 @@ function drawClipSetup(state, root) {
         state.provenance = ['Generación', attempt.project, attempt.model, attempt.filename, attempt.finish_reason].filter(Boolean).join(' · ');
         state.metrics = attempt.metrics || '';
         state.lastSetup = [projectName, data.model, data.mode, data.thinking, data.resolution, data.fps && (data.fps + ' FPS')].filter(Boolean).join(' · ');
-        state.message = attempt.finish_reason === 'MAX_TOKENS' ? 'Respuesta parcial conservada.' : 'Análisis recibido.';
+        state.message = attempt.finish_reason === 'MAX_TOKENS' ? 'El análisis está incompleto por el límite de longitud.' : 'Análisis listo.';
+        if (attempt.cleanup_failed) state.message += ' No se pudo eliminar la copia remota del vídeo.';
         if (attempt.finish_reason === 'STOP') { state.configOpen = false; state.extraOpen = false; }
       } else {
         state.message = attempt.error || 'No se pudo analizar el clip.';
@@ -1245,9 +1264,9 @@ function refreshClipsPanels(state) {
 
 function drawClipSaved(state, root) {
   root.replaceChildren();
-  const details = el('details', 'clip-saved'); details.append(el('summary', '', 'Abrir análisis guardado o importar informe'));
-  const actions = el('div', 'toolbar-buttons'); const status = el('span', 'report-status'); status.setAttribute('role','status');
-  for (const [label, method] of [['Abrir análisis guardado','open_saved_result'], ['Importar informe','choose_report'], ['Ver ejemplo','report_fixture']]) {
+  const details = el('section', 'clip-saved');details.setAttribute('aria-label','Abrir análisis');
+  const actions = el('div', 'toolbar-buttons'); const more = el('details','clip-saved-more');more.append(el('summary','','Más opciones'));const moreActions=el('div','toolbar-buttons');more.append(moreActions); const status = el('span', 'report-status'); status.setAttribute('role','status');
+  for (const [label, method] of [['Abrir análisis guardado','open_saved_result'], ['Importar informe de texto','choose_report'], ['Ver ejemplo','report_fixture']]) {
     const button = el('button', 'secondary', label);
     button.addEventListener('click', async () => {
       button.disabled = true;
@@ -1272,9 +1291,9 @@ function drawClipSaved(state, root) {
       } catch (_) { status.textContent = 'No se pudo abrir el informe.'; }
       finally { button.disabled = false; }
     });
-    actions.append(button);
+    (method==='open_saved_result'?actions:moreActions).append(button);
   }
-  details.append(actions, status);
+  details.append(actions, more, status);
   root.append(details);
 }
 
@@ -1285,15 +1304,15 @@ function drawClipResults(state, root) {
   root.replaceChildren();
   if (!state.dto?.report?.sections?.length) return;
   const section = state.dto.report.sections[0];
-  const heading = el('h2', 'clip-results-title', 'Resultado'); root.append(heading);
+
 
   if (section.advanced_clip) {
     renderReport(section, root, state, 'clip');
   } else {
-    const card = reportCard('Lectura del clip', section.partial ? 'PARCIAL' : 'INFORME');
+    const card = reportCard('Lectura del clip');
     if (section.partial) card.append(el('p', 'partial-banner', 'Respuesta parcial · La evidencia puede estar incompleta.'));
     const prose = el('div', 'report-prose');
-    const structured = value => /^\s*(?:\{|\[\s*(?:\{|["\d-]|true\b|false\b|null\b))/.test(value || '');
+    const structured = isStructuredText;
     if (section.narrative?.length) {
       for (const item of section.narrative) if (!structured(item.text)) prose.append(el('p', '', item.text));
     } else if (section.source_text && !structured(section.source_text)) renderMarkdown(section.source_text, prose);
@@ -1314,7 +1333,7 @@ function drawClipResults(state, root) {
         }
       } finally { confirm.disabled = false; }
     });
-    root.append(el('p', 'chart-note', 'Confirma que el vídeo corresponde al informe antes de navegar a evidencias.'), confirm);
+    root.append(el('p', 'chart-note', 'Comprueba que es el vídeo del análisis antes de saltar a una jugada.'), confirm);
   }
   const advanced = section.advanced_clip;
   if (advanced) {
@@ -1350,7 +1369,7 @@ function drawClipResults(state, root) {
   const evidencePanel = el('details', 'clip-evidence-panel');
   evidencePanel.append(el('summary', '', 'Evidencias y cronología'));
   if (evidence.length) {
-    const card = reportCard('Buscar evidencias', 'SEGUNDOS DEL ARCHIVO');
+    const card = reportCard('Evidencias del vídeo');
     const search = el('input', 'clip-evidence-search');
     search.type = 'search'; search.placeholder = 'Buscar por observación o evento';
     search.setAttribute('aria-label', 'Buscar evidencias');
@@ -1379,7 +1398,7 @@ function drawClipResults(state, root) {
     card.append(search, list); evidencePanel.append(card);
   }
   if (events.length) {
-    const timeline = reportCard('Línea de tiempo', 'SEGUNDOS DEL ARCHIVO');
+    const timeline = reportCard('Línea de tiempo');
     const types = new Map((advanced?.event_types || []).map(x => [x.id, x.label]));
     const list = el('div', 'clip-timeline');
     const updateTimeline = () => {
@@ -1442,9 +1461,9 @@ function drawClipSaveDialog(state, outsideStatus) {
     const row=el('label','clip-export-check'), input=el('input');input.type='checkbox';input.checked=checked;input.disabled=disabled;
     input.addEventListener('change',()=>{change(input.checked);sync();});row.append(input,document.createTextNode(label));parent.append(row);return input;
   };
-  const names=[['json','Documento nativo reabrible · datos e intentos'],['report','Informe Markdown'],
-    ['pdf','PDF con vistas seleccionadas'],['extra','Respuesta al foco Markdown'],
-    ['charts_svg','Imágenes SVG de las vistas'],['charts_png','Imágenes PNG de las vistas'],
+  const names=[['json','Análisis completo (para volver a abrirlo)'],['report','Informe de texto (Markdown)'],
+    ['pdf','Informe PDF con gráficos'],['extra','Respuesta a tu pregunta'],
+    ['charts_svg','Gráficos vectoriales (SVG)'],['charts_png','Imágenes de los gráficos (PNG)'],
     ['original','Vídeo original completo']];
   for(const [id,label] of names) {
     const disabled=(id==='extra'&&!section.advanced_clip?.custom_answer_markdown)||
@@ -1460,8 +1479,8 @@ function drawClipSaveDialog(state, outsideStatus) {
     name+(id==='V04'&&section.advanced_clip?.coordinate_system?.scale==='unknown'?' · escala desconocida':' · evidencia insuficiente'));
   if(missing.length)viewList.append(el('p','chart-note','No disponibles · '+missing.join(' / ')));
   viewPanel.append(all,viewList);
-  content.append(title,el('p','chart-note','Una salida única se guarda directamente. Varias salidas o imágenes por lotes se reúnen en un ZIP.'),
-    formats,viewPanel,el('p','chart-note','Las imágenes y el PDF incluyen vistas representativas y aproximaciones visuales etiquetadas. El documento nativo conserva los datos completos. El lote incluye un índice técnico con filtros, selección y ausencias.'),status,progress);
+  content.append(title,el('p','chart-note','Elige qué quieres guardar. Si eliges varias opciones, se guardarán juntas en un ZIP.'),
+    formats,viewPanel,el('p','chart-note','El análisis completo conserva todos los datos. El PDF y las imágenes muestran momentos representativos.'),status,progress);
   const actions=el('div','clip-save-actions');actions.append(cancel,run);content.append(actions);dialog.append(content);
   function sync() {
     const needsViews=selected.has('charts_svg')||selected.has('charts_png')||selected.has('pdf')&&available.length;

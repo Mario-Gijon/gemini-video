@@ -70,7 +70,7 @@ def checks(window, bridge):
                         js("document.querySelector('.clip-generation button').click(); showSection('clips'); showSection('jugadores'); true")
                         wait(lambda: js("reportState.jugadores.dto && !reportState.jugadores.pending"))
                         assert len(calls) == 1 and js("document.querySelectorAll('.event').length === 1")
-                        assert js("document.querySelector('.report-content').textContent.includes('STOP')")
+                        assert js("!document.querySelector('.report-content').textContent.includes('STOP')")
                     assert js("document.documentElement.scrollWidth <= innerWidth && document.querySelector('.workspace').scrollWidth <= document.querySelector('.workspace').clientWidth")
                     assert js("getComputedStyle(document.querySelector('.media-verify')).flexDirection === 'row'")
                     capture(f'webkit-{width}-jugador.png')
@@ -80,7 +80,7 @@ def checks(window, bridge):
                     wait(lambda: js("!document.querySelector('.clip-generation button').disabled"))
                     js("document.querySelector('.clip-generation button').click(); true")
                     wait(lambda: js("!reportState.jugadores.pending"))
-                    if reason == 'MAX_TOKENS': assert js("document.querySelector('.clip-generation').textContent.includes('truncada') && document.querySelector('.event')")
+                    if reason == 'MAX_TOKENS': assert js("!document.querySelector('.clip-generation').textContent.includes('truncada') && document.querySelector('.event')")
                     else: assert js("document.querySelector('#report-view > .report-status').textContent.includes('No se pudo')")
                 assert calls == ['STOP', 'MAX_TOKENS', 'ERROR']
                 js("document.getElementById('collapse').focus(); document.getElementById('collapse').click(); true")

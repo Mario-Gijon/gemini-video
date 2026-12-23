@@ -19,25 +19,25 @@ const ClipVisuals = (() => {
     ['Lectura y evidencia',['V07','V14','V15','V16','V17','V18']]
   ];
   const descriptions = {
-    V01:'Explora las detecciones del balón en el tiempo. Puedes interpolar visualmente tramos compatibles; no es seguimiento real.',
-    V02:'Extremos de pases con equipo y resultado conocidos. Las líneas indican desplazamiento entre extremos.',
-    V03:'Conexiones entre IDs de jugadores. La disposición es una red abstracta, sin posiciones de campo.',
-    V04:'Distancia recta entre extremos según las dimensiones declaradas. No mide la trayectoria recorrida.',
-    V05:'Consulta las instantáneas de jugadores disponibles, sin completar las posiciones ausentes.',
-    V06:'Movimiento sin balón declarado. Los puntos internos muestran cambios de trayectoria cuando constan.',
-    V07:'Eventos ordenados por tiempo del archivo, con su descripción y base.',
-    V08:'Recuento de eventos ubicados en celdas del campo. Describe la muestra disponible.',
-    V09:'Muestras de balón con dirección de ataque conocida. El orden temporal no demuestra una trayectoria.',
-    V10:'Origen y resultado registrados. El destino aparece solo cuando se conoce.',
-    V11:'Regiones aproximadas identificadas como libres durante el intervalo indicado.',
-    V12:'Jugadores visibles dentro de una región coincidente con una instantánea. Los recuentos se limitan a esa muestra.',
-    V13:'Agrupaciones declaradas sobre una instantánea coincidente. La etiqueta identifica la estructura y su fase cuando se conocen.',
-    V14:'Acción declarada y alternativa hipotética para el evento indicado.',
-    V15:'Relación interpretativa entre eventos. No demuestra causalidad.',
-    V16:'Intervalos y observaciones de evidencia. Selecciona un intervalo para navegar al vídeo.',
-    V17:'Recuento de eventos observados en la muestra. La cobertura depende de lo comunicado.',
-    V18:'Intervalos de posesión declarados. Los huecos y equipos desconocidos permanecen sin asignar.',
-    V19:'Campo 2D con cobertura parcial. El borde discontinuo indica una estimación visual y la referencia atenuada carece de evidencia actual. El aro amarillo indica posesión explícita.'
+    V01:'Sigue el recorrido aproximado del balón durante la jugada.',
+    V02:'Observa de dónde salen los pases, adónde llegan y si se completan.',
+    V03:'Explora las conexiones entre jugadores según los pases del clip.',
+    V04:'Compara la longitud en línea recta de los pases, si conocemos la escala del campo.',
+    V05:'Observa cómo se colocan los jugadores visibles en distintos momentos.',
+    V06:'Revisa desmarques y otros movimientos sin balón que aparecen en la jugada.',
+    V07:'Repasa las acciones del clip por orden cronológico.',
+    V08:'Descubre en qué zonas del campo se concentran las acciones del clip.',
+    V09:'Observa cómo avanza el balón hacia la portería rival.',
+    V10:'Revisa desde dónde se remata y con qué resultado.',
+    V11:'Identifica espacios libres aproximados en cada momento.',
+    V12:'Compara cuántos jugadores visibles de cada equipo ocupan la zona.',
+    V13:'Explora la disposición y las líneas de los equipos en cada momento.',
+    V14:'Compara lo que ocurrió con otra opción táctica posible (hipotética).',
+    V15:'Explora posibles relaciones entre acciones, sin asumir que una causó la otra.',
+    V16:'Consulta las observaciones y salta al momento correspondiente del vídeo.',
+    V17:'Consulta cuántas acciones de cada tipo se identificaron en el clip.',
+    V18:'Observa qué equipo tuvo el balón y cuándo no se pudo identificar la posesión.',
+    V19:'Reproduce la jugada en un campo 2D. Las posiciones son aproximadas; el aro amarillo señala al jugador con balón cuando se conoce.'
   };
   const basisNames = {observed:'Observado', estimated:'Estimado', interpreted:'Interpretativo', hypothetical:'Hipotético'};
   const outcomeNames = {successful:'Completado', unsuccessful:'No completado', unknown:'Resultado desconocido'};
@@ -496,9 +496,9 @@ const ClipVisuals = (() => {
   const rect = (root,x,y,width,height,attrs={}) => append(root,'rect',{x,y,width,height,...attrs});
   const circle = (root,x,y,r,attrs={}) => append(root,'circle',{cx:x,cy:y,r,...attrs});
   const fmt = n => Number(n.toFixed(2)).toString();
-  const time = n => {
-    const us=Math.round(n*1000000), m=Math.floor(us/60000000), s=Math.floor(us/1000000)%60, fraction=us%1000000;
-    return m+':'+String(s).padStart(2,'0')+(fraction?'.'+String(fraction).padStart(6,'0').replace(/0+$/,''):'');
+  const time = (n,precision=3) => {
+    const scale=10**precision, units=Math.round(n*scale), m=Math.floor(units/(60*scale)), s=Math.floor(units/scale)%60, fraction=units%scale;
+    return m+':'+String(s).padStart(2,'0')+(fraction?'.'+String(fraction).padStart(precision,'0').replace(/0+$/,''):'');
   };
   function color(model,id) {
     const i=[...model.teams.keys()].indexOf(id); return i<0?'#aaa4b9':palette[i%palette.length];
@@ -533,13 +533,6 @@ const ClipVisuals = (() => {
       circle(root,edge+sign*w*.105,y+h/2,2.2,{fill:'#9baab4'});
       rect(root,right?edge:edge-5,y+h*.425,5,h*.15,{fill:'none',stroke:'#897d9e','stroke-width':1.5});
     }
-    const metres=m.d.coordinate_system?.system==='metres', unit=metres?'m':'%';
-    for (const f of [0,.5,1]) {
-      label(root,x+w*f,y+h+23,fmt(g.xmax*f),{'text-anchor':'middle','font-size':12,fill:'#a9a4bb'});
-      label(root,x-9,y+h*f+4,fmt(g.ymax*f),{'text-anchor':'end','font-size':12,fill:'#a9a4bb'});
-    }
-    label(root,x+w/2,y+h+43,'X ('+unit+')',{'text-anchor':'middle','font-size':12,fill:'#bcb3d1'});
-    label(root,x-9,y-9,'Y ('+unit+')',{'text-anchor':'end','font-size':12,fill:'#bcb3d1'});
     return g;
   }
   function mark(root, tag, attrs, title, action) {
@@ -624,7 +617,7 @@ const ClipVisuals = (() => {
       if(ref)append(root,'title',{},title);
     }
     label(root,380,472,'Reconstrucción aproximada · interpolada',{'text-anchor':'middle',fill:'#e5d8ff','font-weight':700});
-    label(root,380,491,!shown&&view.tracking?'Sin muestras de tracking válidas en este instante':gaps?'Huecos o conflictos sin reconstruir · '+gaps:references?references+' referencias atenuadas · sin evidencia actual':
+    label(root,380,491,!shown&&view.tracking?'Sin muestras de tracking válidas en este instante':gaps?'Huecos o conflictos sin reconstruir · '+gaps:references?references+' posiciones de referencia · sin observación actual':
       interpolated?'Tramos visuales entre extremos registrados':'Muestras en el instante seleccionado',
       {'text-anchor':'middle','font-size':12});
   }
@@ -1123,7 +1116,7 @@ const ClipVisuals = (() => {
     let filtersOpen=false; // Advanced range filters remain collapsed until explicitly opened.
     const shell=html('section','tac-workspace');host.append(shell);
     const head=html('div','tac-head'), intro=html('div');
-    intro.append(html('div','tac-kicker','ANÁLISIS TÁCTICO'),html('h2','','Visualizaciones'));
+    intro.append(html('h2','','Visualizaciones'));
     head.append(intro,html('span','tac-count',available.length+' / 19 disponibles'));shell.append(head);
     const nav=html('div','tac-nav');nav.setAttribute('aria-label','Grupos de visualizaciones');shell.append(nav);
     const tabs=html('div','tac-tabs');tabs.setAttribute('aria-label','Visualizaciones del grupo');shell.append(tabs);
@@ -1179,8 +1172,8 @@ const ClipVisuals = (() => {
         b.dataset.focus='chart-'+k;b.disabled=!available.includes(k);b.setAttribute('aria-pressed',String(k===key));
         if(b.disabled) {
           b.title=k==='V04' && !['known','assumed'].includes(d.coordinate_system?.scale)
-            ? 'No disponible · escala desconocida' : 'Sin evidencia dibujable';
-          if(k==='V04') b.textContent+=' · N/A';
+            ? 'No disponible · escala desconocida' : 'No hay datos suficientes en este clip';
+          if(k==='V04') b.textContent+=' · Sin escala';
         }
         tabs.append(b);
       }
@@ -1218,8 +1211,8 @@ const ClipVisuals = (() => {
       save();
       const title=html('div','tac-chart-head'), text=html('div');
       text.append(html('h3','',sequence?'Secuencia de pases':key==='V08'?'Densidad de acciones':names[key]),html('p','tac-description',
-        sequence?'Pases registrados en orden. Los extremos desconocidos permanecen sin identificar.':
-        key==='V03'?'Posiciones medias observadas. Se requieren tres pases, dos conexiones y dos posiciones observadas por jugador. El grosor indica frecuencia.':descriptions[key]));
+        sequence?'Sigue los pases en el orden de la jugada.':
+        key==='V03'?'Cada jugador aparece en su posición media observada. Cuanto más gruesa la conexión, más pases entre ellos.':descriptions[key]));
       const expand=button(expanded?'Cerrar ampliación':'Ampliar','tac-quiet',()=>toggleExpand());
       title.append(text,expand);body.append(title);
       const filterPanel=html('details','tac-filter-panel');filterPanel.open=filtersOpen;
@@ -1244,11 +1237,11 @@ const ClipVisuals = (() => {
           c.disabled=!hasTracking;c.dataset.focus='tracking-source';
           c.addEventListener('change',()=>{tracking=c.checked;stop();selected='';drawBody();});
           l.append(c,document.createTextNode('Mostrar tracking'));modeControls.append(l);
-          modeControls.append(html('p','tac-hint',c.disabled?'Sin muestras de tracking.':
-            tracking?'Fuente · tracking estimado por perspectiva.':'Fuente · reconstrucción interpretativa.'));
+          modeControls.append(html('p','tac-hint',c.disabled?'Para disponer de tracking, actívalo antes de analizar.':
+            tracking?'tracking estimado: posiciones aproximadas.':'Reconstrucción interpretativa (aproximada).'));
         }
         if(key==='V02'&&chosen==='animated')modeControls.append(html('p','tac-hint',
-          'Sin intervalo respaldado, la aparición es un efecto visual sin duración de vuelo.'));
+          'Si no sabemos cuánto duró un pase, solo se anima su aparición.'));
       }
       const teamIds=new Set(), playerIds=new Set();
       for(const r of source) {
@@ -1283,7 +1276,7 @@ const ClipVisuals = (() => {
       }
       controls.append(button('Restablecer','tac-quiet',()=>{filter.team='';filter.player='';filter.from=0;filter.to=model.limit;
         model=build(d,flags,options.duration,filter);selected='';page=0;stop();drawBody();}));
-      if(model.truncated.has(key)) body.append(html('p','tac-hint','Se muestran hasta 2000 coincidencias. Reduce el intervalo para consultar otras.'));
+      if(model.truncated.has(key)) body.append(html('p','tac-hint','Reduce el intervalo para ver más acciones.'));
       if(!currentList.length && key!=='V18') {
         body.append(html('p','tac-empty','Ningún registro coincide con estos filtros.'));currentSVG=null;restoreFocus();return;
       }
@@ -1302,9 +1295,9 @@ const ClipVisuals = (() => {
         item.append(sw,document.createTextNode(basisNames[basis]||basis));legend.append(item);
       }
       if(key==='V02') legend.append(html('span','tac-legend-item','Línea continua · completado / discontinua · no completado'));
-      if(key==='V06') legend.append(html('span','tac-legend-item','Línea discontinua · extremos declarados'));
+      if(key==='V06') legend.append(html('span','tac-legend-item','Línea discontinua · recorrido aproximado'));
       if(key==='V10') legend.append(html('span','tac-legend-item','● Ejecutor y origen · Línea al destino cuando se conoce'));
-      if(key==='V08') legend.append(html('span','tac-legend-item','Celdas vacías · sin eventos ubicados en la muestra'));
+      if(key==='V08') legend.append(html('span','tac-legend-item','Zonas sin acciones identificadas'));
       if(key==='V11'||key==='V12') legend.append(html('span','tac-legend-item','Contorno discontinuo · región aproximada'));
       if(key==='V18') {const item=html('span','tac-legend-item');item.append(html('i','tac-basis unknown'),document.createTextNode('Sin asignar'));legend.append(item);}
       body.append(legend);
@@ -1466,16 +1459,15 @@ const ClipVisuals = (() => {
         slider.value=String(orderOnly||discrete?Math.max(0,ordinal):clamp(cursor));
         clock.textContent=orderOnly?(ordinal+1)+' de '+currentList.length:discrete?
           (ordinal+1)+' de '+currentList.length+' · '+time(currentList[ordinal].time):
-          time(cursor)+' / '+time(model.limit)+' · '+(selectedRecord?currentList.indexOf(selectedRecord)+1:'—')+' de '+currentList.length;
+          time(cursor,1)+' / '+time(model.limit,1)+' · '+(selectedRecord?currentList.indexOf(selectedRecord)+1:'—')+' de '+currentList.length;
         check.checked=follow && !!options.verified?.();
         playButton.textContent=playing?'Ⅱ Pausar':'▶ Reproducir';
         prev.disabled=discrete?ordinal<=0:ordinal<0 || (ordinal===0 && (orderOnly || cursor<=currentList[0].time));
         next.disabled=ordinal>=currentList.length-1;
-        sampleStatus.textContent=discrete?'Registro seleccionado · '+(orderOnly?'sin tiempo disponible':time(currentList[ordinal].time)):
-          orderOnly?'Orden del informe · sin tiempos disponibles.':
-          cursor<filter.from||cursor>filter.to?'Fuera del intervalo filtrado.':selectedRecord
-          ? 'Último registro '+time(selectedRecord.time)+(cursor>selectedRecord.time?' · desfase '+time(cursor-selectedRecord.time):' · instante registrado')+' · '+(basisNames[selectedRecord.basis]||'')
-          : 'Sin registro válido en este instante.';
+        sampleStatus.textContent=discrete?'':orderOnly?'Sin tiempos disponibles.':
+          cursor<filter.from||cursor>filter.to?'Fuera del intervalo elegido.':selectedRecord
+          ? '' : 'No hay una observación en este instante.';
+        sampleStatus.hidden=!sampleStatus.textContent;
       }
       function setCursor(t,requested=-1) {
         const oldCursor=cursor;cursor=t;
@@ -1578,7 +1570,7 @@ const ClipVisuals = (() => {
         inspector.querySelector('.tac-selection')?.remove();
         if(selectedRecord) {
           const info=html('div','tac-selection');
-          info.append(html('strong','','Selección'),html('p','',describe(model,key,selectedRecord)));
+          info.append(html('p','',describe(model,key,selectedRecord)));
           const actions=html('div','tac-actions');
           const jump=button(Number.isFinite(selectedRecord.time)?'Ir al vídeo · '+time(selectedRecord.time):'Sin tiempo de vídeo','tac-quiet',()=>seek(selectedRecord.time));
           jump.dataset.focus='video-action';
@@ -1587,7 +1579,7 @@ const ClipVisuals = (() => {
             actions.append(button('Ver evidencia','tac-quiet',()=>showEvidence(selectedRecord.r.id)));
           }
           if(key==='V15') {
-            info.append(html('p','tac-hypothesis','La relación requiere interpretación.'));
+            info.append(html('p','tac-hypothesis','Interpretación táctica, no causalidad demostrada.'));
           }
           if(key==='V14') {
             const e=model.events.get(selectedRecord.r.event_id);
@@ -1616,7 +1608,7 @@ const ClipVisuals = (() => {
         const list=html('div','tac-records');
         const n=Math.ceil(currentList.length/pageSize);
         const slice=currentList.slice(page*pageSize,(page+1)*pageSize);
-        const details=html('details','tac-record-list'), summary=html('summary','','Registros de la muestra ('+currentList.length+')');
+        const details=html('details','tac-record-list'), summary=html('summary','','Ver todas las acciones ('+currentList.length+')');
         summary.dataset.focus='records-summary';details.append(summary);
         const grid=html('div','tac-record-grid');
         for(const r of slice) {

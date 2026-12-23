@@ -22,7 +22,7 @@ try:
    page.evaluate("() => { window.savedOption = document.querySelector('.clip-generation select option'); document.querySelector('.clip-generation select').focus(); }")
    page.wait_for_timeout(1200)
    assert page.evaluate("() => document.activeElement === document.querySelector('.clip-generation select') && savedOption === document.querySelector('.clip-generation select option')")
-   assert 'STOP' in page.locator('.report-content').inner_text()
+   assert 'STOP' not in page.locator('.report-content').inner_text()
    page.evaluate("() => document.querySelector('.workspace').scrollTop = 0")
    page.screenshot(path=str(CAPTURES / f'chromium-{width}-jugadores.png'))
    if width == 1180:
@@ -38,14 +38,15 @@ try:
    with page.expect_download() as downloaded: page.get_by_role('button', name='Exportar tarjeta SVG').click()
    svg = downloaded.value.path().read_text(); assert '<svg' in svg and '<script' not in svg and 'Alex sintético' in svg
    assert page.evaluate('() => document.documentElement.scrollWidth <= innerWidth && document.querySelector(".workspace").scrollWidth <= document.querySelector(".workspace").clientWidth')
-   page.get_by_label('Respuesta sintética').select_option('partial'); page.get_by_role('button',name='Generar análisis').click(); page.get_by_text('Respuesta parcial conservada; se mantiene el informe anterior.').wait_for(); assert 'truncada' in page.locator('.clip-generation').text_content()
-   page.get_by_text('Intentos de generación', exact=True).click()
-   assert page.get_by_role('button', name='Guardar este intento').count() == 2
-   with page.expect_download() as downloaded_a: page.get_by_role('button', name='Guardar este intento').nth(0).click()
-   with page.expect_download() as downloaded_b: page.get_by_role('button', name='Guardar este intento').nth(1).click()
+   page.get_by_label('Respuesta sintética').select_option('partial'); page.get_by_role('button',name='Generar análisis').click(); page.get_by_text('Respuesta parcial conservada; se mantiene el informe anterior.').wait_for(); assert 'truncada' not in page.locator('.clip-generation').text_content()
+   page.get_by_text('Guardar un intento anterior', exact=True).click()
+   assert page.get_by_role('button', name=re.compile(r'^Guardar análisis \d+$')).count() == 2
+   with page.expect_download() as downloaded_a: page.get_by_role('button', name=re.compile(r'^Guardar análisis \d+$')).nth(0).click()
+   with page.expect_download() as downloaded_b: page.get_by_role('button', name=re.compile(r'^Guardar análisis \d+$')).nth(1).click()
+   page.locator('.report-compare summary').click()
    with page.expect_file_chooser() as chooser_a: page.get_by_role('button', name='Abrir A', exact=True).click()
    chooser_a.value.set_files(downloaded_a.value.path())
-   page.get_by_text('ARCHIVO VALIDADO', exact=True).first.wait_for()
+   page.wait_for_function('() => reportState.jugadores.compare?.A')
    with page.expect_file_chooser() as chooser_b: page.get_by_role('button', name='Abrir B', exact=True).click()
    chooser_b.value.set_files(downloaded_b.value.path())
    page.wait_for_function("() => reportState.jugadores.compare?.B")

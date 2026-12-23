@@ -82,7 +82,7 @@ def checks(window, bridge):
                         js("document.querySelector('.media-panel').dispatchEvent(new Event('media-refresh')); document.querySelector('.media-tools').open=true; document.querySelector('.media-tools').scrollIntoView(); true")
                         wait(lambda: js("!Array.from(document.querySelectorAll('.media-tools button')).find(b => b.textContent === 'Guardar compilación MP4').disabled"))
                         capture('webkit-480-compilacion.png')
-                        assert js("document.querySelector('.report-content').textContent.includes('STOP')")
+                        assert js("!document.querySelector('.report-content').textContent.includes('STOP')")
                         js("Array.from(document.querySelectorAll('.report-content button')).find(b => b.textContent === 'Visualizaciones').click(); true")
                         assert js("!document.querySelector('.visualization-card').hidden && document.querySelector('.timeline').closest('.report-card').hidden")
                         js("Array.from(document.querySelectorAll('.report-content button')).find(b => b.textContent === 'Todo').click(); true")
@@ -95,7 +95,7 @@ def checks(window, bridge):
                     wait(lambda: js("!document.querySelector('.clip-generation button').disabled"))
                     js("document.querySelector('.clip-generation button').click(); true")
                     wait(lambda: js("!reportState.jugadores.pending"))
-                    if reason == 'MAX_TOKENS': assert js("document.querySelector('.clip-generation').textContent.includes('truncada') && document.querySelector('.event')")
+                    if reason == 'MAX_TOKENS': assert js("!document.querySelector('.clip-generation').textContent.includes('truncada') && document.querySelector('.event')")
                     else: assert js("document.querySelector('#report-view > .report-status').textContent.includes('No se pudo')")
                 assert calls == ['STOP', 'MAX_TOKENS', 'ERROR']
                 paths = [Path(folder)/'a.json', Path(folder)/'b.json']

@@ -278,3 +278,28 @@ body { background: radial-gradient(ellipse at 90% 0%, #21182f 0, transparent 38%
   font: inherit;
 }
 .clip-evidence-list { display: grid; gap: .5rem; }
+
+/* Analyst-first presentation: the application stays functional without developer vocabulary. */
+.clip-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+.clip-saved { display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; padding:12px 16px; }
+.clip-saved .toolbar-buttons { margin-top:0; }
+.clip-saved-more { flex:0 1 auto; min-width:0; }
+.clip-saved-more[open] { flex:1 1 200px; }
+.clip-saved-more[open] .toolbar-buttons { margin-top:8px; }
+.clip-saved .report-status { flex:1 1 100%; margin:0; }
+.clip-saved .report-status:empty, .clip-player-status:empty, .clip-action .report-status:empty { display:none; }
+.clip-action label { display:inline-flex; flex-direction:row; align-items:center; gap:8px; }
+.clip-action label input { width:auto; }
+.clip-action .primary { margin-left:auto; }
+.clip-action .report-status:not(:empty) { flex:1 1 100%; }
+.report-compare summary { cursor:pointer; font-weight:650; }
+.report-compare[open] > summary { margin-bottom:12px; }
+.report-compare .compare-grid { margin-top:12px; }
+@media (max-width:560px) { .clip-action .primary { flex:1 1 100%; margin-left:0; } .clip-saved .toolbar-buttons { flex-wrap:wrap; } }
+
+.clip-header .clip-saved { padding:0; border:0; background:none; }
+.clip-header .clip-saved-slot { flex:0 1 auto; max-width:100%; }
+.clip-header .clip-saved-more > summary { font-size:12px; color:var(--muted); }
+.clip-header .clip-saved .report-status:not(:empty) { font-size:12px; }
+
+.tracking-help { flex:1 1 100%; color:var(--muted); font-size:12px; }

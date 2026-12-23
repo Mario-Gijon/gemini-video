@@ -22,7 +22,7 @@ try:
    page.evaluate("() => { window.savedOption = document.querySelector('.clip-generation select option'); document.querySelector('.clip-generation select').focus(); }")
    page.wait_for_timeout(1200)
    assert page.evaluate("() => document.activeElement === document.querySelector('.clip-generation select') && savedOption === document.querySelector('.clip-generation select option')")
-   assert 'STOP' in page.locator('.report-content').inner_text()
+   assert 'STOP' not in page.locator('.report-content').inner_text()
    page.evaluate("() => document.querySelector('.workspace').scrollTop = 0")
    page.screenshot(path=str(CAPTURES / f'chromium-{width}-jugadores.png'))
    if width == 1180:
@@ -38,10 +38,10 @@ try:
    with page.expect_download() as downloaded: page.get_by_role('button', name='Exportar tarjeta SVG').click()
    svg = downloaded.value.path().read_text(); assert '<svg' in svg and '<script' not in svg and 'Alex sintético' in svg
    assert page.evaluate('() => document.documentElement.scrollWidth <= innerWidth && document.querySelector(".workspace").scrollWidth <= document.querySelector(".workspace").clientWidth')
-   page.get_by_label('Respuesta sintética').select_option('partial'); page.get_by_role('button',name='Generar análisis').click(); page.get_by_text('Respuesta parcial conservada; se mantiene el informe anterior.').wait_for(); assert 'truncada' in page.locator('.clip-generation').text_content()
+   page.get_by_label('Respuesta sintética').select_option('partial'); page.get_by_role('button',name='Generar análisis').click(); page.get_by_text('Respuesta parcial conservada; se mantiene el informe anterior.').wait_for(); assert 'truncada' not in page.locator('.clip-generation').text_content()
    page.get_by_label('Respuesta sintética').select_option('error'); page.get_by_role('button',name='Generar análisis').click(); page.get_by_text('Error sintético de generación.',exact=True).first.wait_for()
    assert page.evaluate('() => playerCalls') == 3
-   assert 'truncada' in page.locator('.clip-generation').text_content() and page.locator('.event').count()==3
+   assert 'truncada' not in page.locator('.clip-generation').text_content() and page.locator('.event').count()==3
    page.locator('[data-section=playground]').click(); assert page.locator('#report-view').is_hidden(); page.locator('[data-section=jugadores]').click()
    page.locator('#collapse').focus(); page.keyboard.press('Enter')
    assert not errors and not external,(errors,external)
