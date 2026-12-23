@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from gemini_video.archive import decode_archive, encode_archive, validate_document
-from gemini_video.clip_contract import COLLECTIONS, VISUALIZATIONS, clip_prompt, validate_clip, visualization_availability
+from gemini_video.clip_contract import COLLECTIONS, VISUALIZATIONS, CLIP_PROMPT_REVISION, clip_prompt, validate_clip, visualization_availability
 from gemini_video.clip_fixtures import advanced_clip_fixture
 from gemini_video.credentials import Credential
 from gemini_video.options import Options
@@ -43,7 +43,7 @@ class ClipContractTests(unittest.TestCase):
         self.assertEqual(copy, data)
         copy['teams'].clear()
         self.assertEqual(len(data['teams']), 2)
-        self.assertEqual(visualization_availability(data, 12), dict.fromkeys(VISUALIZATIONS, True))
+        self.assertEqual(visualization_availability(data, 12), dict.fromkeys((*VISUALIZATIONS, 'V19'), True))
         data['suggested_visualizations'] = list(VISUALIZATIONS)
         for group, chart in (
             ('ball_positions', 'V01'), ('passes', 'V02'), ('player_snapshots', 'V05'),
@@ -136,6 +136,17 @@ class ClipContractTests(unittest.TestCase):
             self.assertIn(word, prompt)
         self.assertLess(len(clip_prompt()), 5000)
         with self.assertRaises(ReportError): clip_prompt('', '\x00')
+
+    def test_prompt_requests_temporal_evidence_without_new_schema(self):
+        prompt = clip_prompt()
+        self.assertEqual(CLIP_PROMPT_REVISION, 2)
+        for phrase in ('version=1', 'player_id estable', 'jersey entero solo si es legible',
+                       'a lo largo del clip', 'cambios de posesión, pases largos y remates',
+                       'time_s/end_s del evento asociado solo si verificables',
+                       'oclusiones y huecos', 'sin rellenarlos', 'alternativa textual hipotética',
+                       'métricas de partido completo', 'cálculos derivados', 'cobertura e incertidumbre'):
+            self.assertIn(phrase, prompt)
+        self.assertEqual(validate_clip(advanced_clip_fixture(), 12), advanced_clip_fixture())
 
     def test_import_generated_legacy_and_hostile_markdown(self):
         d = advanced_clip_fixture()

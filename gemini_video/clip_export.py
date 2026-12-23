@@ -16,7 +16,7 @@ NS = 'http://www.w3.org/2000/svg'
 TAGS = {'svg', 'g', 'rect', 'circle', 'line', 'text', 'title', 'path'}
 ATTRS = {'viewBox','x','y','x1','y1','x2','y2','cx','cy','r','rx','width','height',
          'fill','fill-opacity','stroke','stroke-width','stroke-dasharray','stroke-opacity',
-         'font-size','font-family','font-weight','text-anchor','d'}
+         'font-size','font-family','font-weight','text-anchor','d','opacity'}
 NUM = r'-?(?:\d+(?:\.\d*)?|\.\d+)'
 MAX_SVG = 2_000_000
 MAX_CHARTS = 72
@@ -227,7 +227,7 @@ def pdf_report(section, charts, path, cancelled=lambda: False):
 
 
 def validate_charts(charts, available, *, snapshots=False):
-    if not isinstance(charts, list) or len(charts) > (MAX_CHARTS if snapshots else 18): raise ValueError('Invalid charts')
+    if not isinstance(charts, list) or len(charts) > (MAX_CHARTS if snapshots else 19): raise ValueError('Invalid charts')
     seen = set()
     for c in charts:
         if not isinstance(c, dict) or set(c) != {'id', 'svg', 'note'}: raise ValueError('Invalid chart')
@@ -244,11 +244,13 @@ def validate_view_state(value, advanced):
     """Bound presentation settings separately from the unchanged tactical contract."""
     if value is None: return None
     fields = {'key','filter','selected','cursor','follow','loop','interpolation','cameraConfirmed','densityMode','page','categoryPage'}
-    if not isinstance(value, dict) or set(value) != fields: raise ValueError('Invalid view state')
+    if not isinstance(value, dict) or not fields <= set(value) or set(value) - fields - {'mode', 'speed', 'trails', 'originals'}: raise ValueError('Invalid view state')
     from .clip_contract import COLLECTIONS, VISUALIZATIONS
-    if value['key'] not in VISUALIZATIONS or value['densityMode'] not in ('','sequence','density'):
+    if value['key'] not in (*VISUALIZATIONS, 'V19') or value['densityMode'] not in ('','sequence','density'):
         raise ValueError('Invalid view')
-    if any(type(value[k]) is not bool for k in ('follow','loop','interpolation','cameraConfirmed')):
+    if value.get('mode', '') not in ('', 'approximate', 'discrete', 'static', 'animated') or value.get('speed', 1) not in (.5, 1, 1.5, 2):
+        raise ValueError('Invalid playback settings')
+    if any(type(value[k]) is not bool for k in ('follow','loop','interpolation','cameraConfirmed')) or any(type(value[k]) is not bool for k in ('trails','originals') if k in value):
         raise ValueError('Invalid view options')
     if any(type(value[k]) is not int or not 0 <= value[k] <= 10000 for k in ('page','categoryPage')):
         raise ValueError('Invalid view page')
@@ -348,7 +350,7 @@ class ClipExport:
                     import json
                     from .clip_contract import visualization_availability
                     manifest = {'format': 'clips-visualizaciones', 'version': 1,
-                                'note': 'Imágenes estáticas de muestras seleccionadas. El documento nativo conserva los datos y filtros reproducibles.',
+                                'note': 'Vistas representativas. Los tramos interpolados son aproximaciones visuales. El documento nativo conserva los datos completos.',
                                 'view_state': view_state,
                                 'snapshots': []}
                     flags = visualization_availability(

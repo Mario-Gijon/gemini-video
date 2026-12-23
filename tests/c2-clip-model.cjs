@@ -6,8 +6,9 @@ const input = JSON.parse(fs.readFileSync(0,'utf8'));
 const model = v=>clips.build(v.data,v.flags,12);
 const rich=model(input.rich), partial=model(input.partial), sparse=model(input.sparse);
 const keys=Object.keys(clips.names);
-assert.equal(keys.length,18);
-for(const key of keys) {
+assert.equal(keys.length,19);
+assert.ok(rich.data.V19.length);assert.ok(partial.data.V19.length);assert.equal(sparse.data.V19.length,0);
+for(const key of keys.filter(k=>k!=='V19')) {
   assert.ok(rich.data[key].length, key+' rich');
   assert.ok(partial.data[key].length, key+' partial');
   assert.equal(model(input.cases[key]).data[key].length,0,key+' missing');

@@ -1455,7 +1455,7 @@ function drawClipSaveDialog(state, outsideStatus) {
   if(missing.length)viewList.append(el('p','chart-note','No disponibles · '+missing.join(' / ')));
   viewPanel.append(all,viewList);
   content.append(title,el('p','chart-note','Una salida única se guarda directamente. Varias salidas o imágenes por lotes se reúnen en un ZIP.'),
-    formats,viewPanel,el('p','chart-note','Las imágenes y el PDF son instantáneas sin interpolación. El documento nativo conserva los datos completos. El lote incluye un índice técnico con filtros, selección y ausencias.'),status,progress);
+    formats,viewPanel,el('p','chart-note','Las imágenes y el PDF incluyen vistas representativas y aproximaciones visuales etiquetadas. El documento nativo conserva los datos completos. El lote incluye un índice técnico con filtros, selección y ausencias.'),status,progress);
   const actions=el('div','clip-save-actions');actions.append(cancel,run);content.append(actions);dialog.append(content);
   function sync() {
     const needsViews=selected.has('charts_svg')||selected.has('charts_png')||selected.has('pdf')&&available.length;
