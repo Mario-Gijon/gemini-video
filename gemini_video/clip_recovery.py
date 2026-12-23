@@ -7,7 +7,7 @@ import json
 import re
 from collections import defaultdict, deque
 
-from .clip_contract import CONTRACT, VERSION, COLLECTIONS, SPECS, _fields, validate_clip
+from .clip_contract import CONTRACT, VERSION, COLLECTIONS, SPECS, _fields, _clip_checker, validate_clip
 from .report import ReportError, _id, _list, _obj, MAX_NODES, MAX_RECORDS
 
 _NUMBER = re.compile(r'-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z')
@@ -141,10 +141,54 @@ def recover_clip_prefix(source, duration_s=None):
         if result.get('contract') != CONTRACT or result.get('version') != VERSION:
             return None
         if not {'metadata', 'coordinate_system'} <= result.keys(): return None
-        omissions = _remove_unresolved(result, states)
+        omissions = _clean_collective_options(result, states)
+        omissions.extend(_remove_unresolved(result, states))
         if not any(result.get(key) for key in COLLECTIONS): return None
         validated = validate_clip(result, duration_s)
         return validated, states, omissions
+
+
+def _clean_collective_options(data, states):
+    """Keep complete prefix records when a new optional field is unusable."""
+    coord = data.get('coordinate_system')
+    limit = 86400  # The final validation also applies the source duration.
+    class References:
+        def __contains__(self, value): return True
+    check = _clip_checker(coord, limit, {g: References() for g in COLLECTIONS})
+    players = {p['id']: p for p in _list(data.get('players') or [])
+               if isinstance(p, dict) and isinstance(p.get('id'), str)}
+    events = {e['id']: e for e in _list(data.get('events') or [])
+              if isinstance(e, dict) and isinstance(e.get('id'), str)}
+    omissions = []
+    def omit(group, record, field):
+        record.pop(field, None)
+        states[group] = 'partial'
+        omissions.append({'collection':group, 'id':record['id'], 'field':field})
+    for group, fields in (('movements', ('waypoints', 'action')),
+                          ('possession_intervals', ('player_id',)),
+                          ('shots', ('flight_end_s',)),
+                          ('tracking_samples', ('carrier_id',))):
+        for r in _list(data.get(group) or []):
+            if not isinstance(r, dict) or 'id' not in r: continue
+            for field in fields:
+                if r.get(field) is None: continue
+                try:
+                    check(r[field], _fields(SPECS[group][1])[field])
+                    if field == 'waypoints':
+                        times = [r['start_s']] + [p['time_s'] for p in r[field]] + [r['end_s']]
+                        if any(a >= b for a, b in zip(times, times[1:])): raise ReportError('Order')
+                    if field == 'player_id':
+                        player = players.get(r[field])
+                        if (player and (not r['team_id'] or player.get('team_id') != r['team_id'])
+                            or not player and states['players'] == 'closed'): raise ReportError('Team')
+                    if field == 'flight_end_s':
+                        event = events.get(r.get('event_id'))
+                        if event and r[field] <= event['time_s']: raise ReportError('Flight')
+                    if field == 'carrier_id' and r[field] not in {p['player_id'] for p in r['players']}:
+                        raise ReportError('Carrier')
+                except (ReportError, TypeError, ValueError, KeyError):
+                    omit(group, r, field)
+    return omissions
 
 
 def _remove_unresolved(data, states):
@@ -177,7 +221,7 @@ def _remove_unresolved(data, states):
                 elif kind.startswith('[]@'):
                     for ref in _list(value, 500): add(kind[3:], ref)
                 elif kind == 'nullable_team': add('teams', value)
-                elif kind == 'positions':
+                elif kind in ('positions', 'sample_positions'):
                     for p in _list(value, 100):
                         _obj(p, ('player_id', 'point')); add('players', p['player_id'])
                 elif kind == 'groups':

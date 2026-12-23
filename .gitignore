@@ -2,6 +2,7 @@
 .env.*
 .venv/
 scratch/
+.qa-collective-private/
 __pycache__/
 *.py[cod]
 # Public checkout: never stage user files, exports, credentials or QA artifacts.

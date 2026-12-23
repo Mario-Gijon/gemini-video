@@ -81,8 +81,8 @@
         return {started:true};
       } catch (_) { return {error:'No se pudo exportar la demostración.'}; }
     },
-    analyze_clip: (context, instruction, options) => window.pywebview.api.analyze_report('clip', context, instruction, options),
-    analyze_report: async (kind, context, instruction, options, half, identity) => {
+    analyze_clip: (context, instruction, options, tracking=false) => window.pywebview.api.analyze_report('clip', context, instruction, options, null, null, tracking),
+    analyze_report: async (kind, context, instruction, options, half, identity, tracking=false) => {
       if (!clipSelected || selectedKind !== kind || clipBusy || (kind === 'partidos' && !['first', 'second'].includes(half)) || (kind === 'jugador' && !identity?.name.trim())) return false;
       clipBusy = true; pendingKind = kind; const selection = clipSelection; clipResult = null; delete reportResults[kind];
       const chosen = scenario.value;
@@ -91,7 +91,7 @@
         else if (chosen === 'error') clipResult = {error:'Error sintético de generación.', project:'Proyecto sintético', model:options.model, filename:'video-sintetico.mp4'};
         else if (chosen === 'partial') clipResult = {dto: {report: {version:1, sections:[{id:'synthetic-partial', kind, partial:true, source_text:'Respuesta sintética truncada: {', limitations:['Respuesta incompleta.']}]}, by_id:{}}, finish_reason:'MAX_TOKENS', model:options.model, project:'Proyecto sintético', filename:'video-sintetico.mp4'};
         else {
-          const dto = kind === 'clip' ? await request('clip-fixture') : await request('report-fixture', {kind});
+          const dto = kind === 'clip' ? await request('clip-fixture', tracking ? {tracking:true} : {}) : await request('report-fixture', {kind});
           if (kind === 'partidos' && half === 'second') {
             dto.report.sections[0].context = 'Ejemplo sintético · Segunda mitad seleccionada; equipos y acciones inventados.';
             dto.report.sections[0].events.forEach(event => delete event.game_clock);

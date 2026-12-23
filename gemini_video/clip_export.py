@@ -244,14 +244,15 @@ def validate_view_state(value, advanced):
     """Bound presentation settings separately from the unchanged tactical contract."""
     if value is None: return None
     fields = {'key','filter','selected','cursor','follow','loop','interpolation','cameraConfirmed','densityMode','page','categoryPage'}
-    if not isinstance(value, dict) or not fields <= set(value) or set(value) - fields - {'mode', 'speed', 'trails', 'originals'}: raise ValueError('Invalid view state')
+    if not isinstance(value, dict) or not fields <= set(value) or set(value) - fields - {'mode', 'speed', 'trails', 'originals', 'tracking'}: raise ValueError('Invalid view state')
     from .clip_contract import COLLECTIONS, VISUALIZATIONS
     if value['key'] not in (*VISUALIZATIONS, 'V19') or value['densityMode'] not in ('','sequence','density'):
         raise ValueError('Invalid view')
     if value.get('mode', '') not in ('', 'approximate', 'discrete', 'static', 'animated') or value.get('speed', 1) not in (.5, 1, 1.5, 2):
         raise ValueError('Invalid playback settings')
-    if any(type(value[k]) is not bool for k in ('follow','loop','interpolation','cameraConfirmed')) or any(type(value[k]) is not bool for k in ('trails','originals') if k in value):
+    if any(type(value[k]) is not bool for k in ('follow','loop','interpolation','cameraConfirmed')) or any(type(value[k]) is not bool for k in ('trails','originals','tracking') if k in value):
         raise ValueError('Invalid view options')
+    if value.get('tracking') and not any(s.get('ball') or s.get('players') for s in (advanced.get('tracking_samples') or [])): raise ValueError('No tracking samples')
     if any(type(value[k]) is not int or not 0 <= value[k] <= 10000 for k in ('page','categoryPage')):
         raise ValueError('Invalid view page')
     def seconds(n): return type(n) in (int,float) and math.isfinite(n) and 0 <= n <= 86400

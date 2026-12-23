@@ -222,9 +222,14 @@ def make_server():
                     from .ui_text import error_message
                     error = synthetic_unavailable()
                     result = {'error': error_message(ErrorInfo(error.code, False, error.stage)), 'error_code': error.code, 'error_stage': error.stage}
-                elif self.path == '/api/clip-fixture' and not payload:
-                    from .clip_fixtures import advanced_clip_dto
-                    result = advanced_clip_dto()
+                elif self.path == '/api/clip-fixture' and (not payload or (set(payload) == {'tracking'} and type(payload['tracking']) is bool)):
+                    from .clip_fixtures import advanced_clip_dto, tracking_clip_fixture
+                    if payload.get('tracking'):
+                        from .report import ingest_generated_result, semantic_dto
+                        from types import SimpleNamespace
+                        result = semantic_dto(ingest_generated_result(SimpleNamespace(text=json.dumps(tracking_clip_fixture()), partial=False, finish_reason='STOP'), 'clip', duration_s=12))
+                    else:
+                        result = advanced_clip_dto()
                 elif self.path == '/api/report-fixture' and set(payload) == {'kind'}:
                     result = bridge.report_fixture(payload['kind'])
                 elif self.path == '/api/player-card' and set(payload) == {'report', 'identity'}:

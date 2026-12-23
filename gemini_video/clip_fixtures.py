@@ -65,6 +65,68 @@ def advanced_clip_dto():
     return semantic_dto(ingest_generated_result(result, 'clip', duration_s=12))
 
 
+def collective_clip_fixture():
+    """Invented collective play with explicit possession and irregular key times."""
+    d = advanced_clip_fixture()
+    p = lambda x, y: {'x': x, 'y': y}
+    d['metadata']['title'] = 'Secuencia colectiva sintética'
+    d['players'].append({'id': 'pd', 'team_id': 'tb', 'jersey': 6})
+    for key in ('ball_positions', 'spaces', 'tactical_structures', 'decisions',
+                'causal_relations', 'suggested_visualizations'):
+        d.pop(key, None)
+    d['events'][0].update(time_s=4, end_s=5)
+    d['events'][1].update(time_s=7)
+    d['events'][1]['evidence_ids'] = ['evshot']
+    d['passes'][0].update(start=p(30, 40), end=p(45, 40))
+    d['shots'][0].update(origin=p(60, 35), destination=p(92, 40), flight_end_s=8,
+                         evidence_ids=['evshot'])
+    d['evidence'] = [
+        {'id':'evdrive','start_s':0,'end_s':4,'observation':'Conducción visible.','basis':'observed'},
+        {'id':'ev1','start_s':4,'end_s':5,'observation':'Pase y recepción visibles.',
+         'basis':'observed','event_ids':['e1']},
+        {'id':'evrecv','start_s':5,'end_s':7,'observation':'Control visible.','basis':'observed'},
+        {'id':'evshot','start_s':7,'end_s':8,'observation':'Remate visible.',
+         'basis':'observed','event_ids':['e2']}]
+    d['possession_intervals'] = [
+        {'id':'posA','start_s':0,'end_s':4,'team_id':'ta','player_id':'pa',
+         'basis':'observed','evidence_ids':['evdrive']},
+        {'id':'posB','start_s':5,'end_s':7,'team_id':'ta','player_id':'pb',
+         'basis':'observed','evidence_ids':['evrecv']}]
+    def move(ident, player, start, end, kind, action, a, b, points):
+        return {'id':ident,'player_id':player,'start_s':start,'end_s':end,
+                'kind':kind,'action':action,'basis':'estimated','start':p(*a),'end':p(*b),
+                'waypoints':[{'time_s':t,'point':p(x,y)} for t,x,y in points]}
+    d['movements'] = [
+        move('drive','pa',0,4,'on_ball','dribble',(10,30),(30,40),[(2,20,30),(3,20,40)]),
+        move('run','pb',0,5,'off_ball','run',(20,55),(45,40),[(2.5,32,55),(4,38,44)]),
+        move('receive','pb',5,7,'on_ball','receive',(45,40),(60,35),[(6,55,38)]),
+        move('conflictA','pd',9,11,'off_ball','turn',(50,50),(60,50),[(10,55,50)]),
+        move('conflictB','pd',9,11,'off_ball','turn',(50,50),(60,50),[(10,55,60)])]
+    d['movements'][0]['evidence_ids'] = ['evdrive']
+    d['movements'][2]['evidence_ids'] = ['evrecv']
+    d['player_snapshots'] = [
+        {'id':'snapStart','time_s':0,'basis':'estimated','players':[
+            {'player_id':'pa','point':p(10,30)}, {'player_id':'pb','point':p(20,55)},
+            {'player_id':'pc','point':p(70,50)}]}]
+    d['visibility_gaps'] = [
+        {'id':'gapPlayer','start_s':6,'end_s':9,'subject':'player','player_id':'pc','basis':'observed'},
+        {'id':'gapBall','start_s':9,'end_s':10,'subject':'ball','basis':'observed'}]
+    return d
+
+
+def tracking_clip_fixture():
+    d = collective_clip_fixture()
+    d['tracking_samples'] = [
+        {'id':'trk0','time_s':0,'basis':'estimated','players':[
+            {'player_id':'pa','point':{'x':10,'y':30}}, {'player_id':'pb','point':{'x':20,'y':55}}, {'player_id':'pd','point':{'x':54,'y':40}}], 'ball':{'x':10,'y':30},'carrier_id':'pa'},
+        {'id':'trk1','time_s':1,'basis':'estimated','players':[
+            {'player_id':'pa','point':{'x':16,'y':30}}, {'player_id':'pb','point':{'x':25,'y':54}}, {'player_id':'pd','point':{'x':50,'y':41}}], 'ball':{'x':16,'y':30},'carrier_id':'pa'},
+        {'id':'trk2','time_s':2,'basis':'estimated','players':[], 'ball':None},
+        {'id':'trk3','time_s':3,'basis':'estimated','players':[
+            {'player_id':'pa','point':{'x':20,'y':40}}]}]
+    return d
+
+
 def advanced_clip_partial_dto(sparse=False):
     """Recover a synthetic truncated response through the same C0 reader."""
     import json

@@ -84,11 +84,11 @@ class Session:
             return False
         return True
 
-    def start_report(self, path, kind, context, options, *, dispatch=None, project_label=None, instruction=''):
+    def start_report(self, path, kind, context, options, *, dispatch=None, project_label=None, instruction='', tracking=False):
         """One explicit report request using the same single-flight worker and options."""
         if kind == 'clip':
             from .clip_contract import clip_prompt
-            prompt = clip_prompt(context, instruction)
+            prompt = clip_prompt(context, instruction, tracking=tracking)
         else:
             from .report import report_prompt
             prompt = report_prompt(kind, context, instruction)

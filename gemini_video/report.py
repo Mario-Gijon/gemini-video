@@ -123,7 +123,11 @@ def validate_report(report):
         if 'clip_recovery' in s:
             from .clip_contract import COLLECTIONS
             states = s['clip_recovery']
-            if 'advanced_clip' not in s or not s['partial'] or not isinstance(states, dict) or set(states) != set(COLLECTIONS):
+            legacy = set(COLLECTIONS) - {'visibility_gaps', 'tracking_samples'}
+            if ('advanced_clip' not in s or not s['partial'] or not isinstance(states, dict)
+                    or not (set(states) == set(COLLECTIONS) or
+                            legacy <= set(states) <= set(COLLECTIONS) and
+                            all(k not in s['advanced_clip'] for k in set(COLLECTIONS) - set(states)))):
                 raise ReportError('Invalid Clips recovery')
             for key, state in states.items():
                 value = s['advanced_clip'].get(key)
@@ -139,7 +143,9 @@ def validate_report(report):
                 if not isinstance(group, str) or group not in SPECS or not isinstance(field, str):
                     raise ReportError('Invalid Clips omission')
                 kind = _fields(SPECS[group][1]).get(field, '')
-                if not (kind.startswith('@') or kind.startswith('[]@')):
+                if not (kind.startswith('@') or kind.startswith('[]@') or
+                        (group, field) in (('movements', 'waypoints'), ('movements', 'action'),
+                                           ('shots', 'flight_end_s'))):
                     raise ReportError('Invalid omitted field')
                 record = next((r for r in s['advanced_clip'].get(group) or [] if r['id'] == ident), None)
                 key = (group, ident, field)

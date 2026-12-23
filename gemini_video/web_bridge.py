@@ -894,10 +894,11 @@ class Bridge:
             if kind not in ('clip', 'partidos', 'jugador'): return None
             return {'busy': self._report_request is not None and self._report_request['kind'] == kind, 'result': self._report_results.get(kind), 'status': self._status}
 
-    def analyze_clip(self, context, instruction, data):
-        return self.analyze_report('clip', context, instruction, data)
+    def analyze_clip(self, context, instruction, data, tracking=False):
+        if type(tracking) is not bool: return False
+        return self.analyze_report('clip', context, instruction, data, tracking=tracking)
 
-    def analyze_report(self, kind, context, instruction, data, half=None, identity=None):
+    def analyze_report(self, kind, context, instruction, data, half=None, identity=None, tracking=False):
         """One explicit generation for one selected source and section."""
         if kind not in ('clip', 'partidos', 'jugador') or (kind == 'partidos' and half not in ('first', 'second')) or (kind == 'clip' and half is not None):
             return False
@@ -956,7 +957,7 @@ class Bridge:
             self._phase, self._status = 'starting', 'Iniciando análisis de clip…'
             try:
                 started = self._session.start_report(source, kind, context, options,
-                                                     instruction=instruction, dispatch=run, project_label=label)
+                                                     instruction=instruction, dispatch=run, project_label=label, tracking=tracking)
             except (ReportError, ValueError, TypeError):
                 started = False
             if not started:

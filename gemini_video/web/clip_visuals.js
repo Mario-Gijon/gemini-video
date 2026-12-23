@@ -4,6 +4,7 @@ const ClipVisuals = (() => {
   const physical = r => r && (r.basis === 'observed' || r.basis === 'estimated');
   const present = (...xs) => xs.every(x => x !== null && x !== undefined);
   const rows = (d, key) => Array.isArray(d[key]) ? d[key] : [];
+  const movementPoints = m => [m.start,...(m.waypoints||[]).map(p=>p.point),m.end].filter(Boolean);
   const index = list => new Map(list.map(r => [r.id, r]));
   const names = {
     V01:'Balón en el tiempo', V02:'Mapa de pases', V03:'Red de pases', V04:'Distancia de pase',
@@ -23,7 +24,7 @@ const ClipVisuals = (() => {
     V03:'Conexiones entre IDs de jugadores. La disposición es una red abstracta, sin posiciones de campo.',
     V04:'Distancia recta entre extremos según las dimensiones declaradas. No mide la trayectoria recorrida.',
     V05:'Consulta las instantáneas de jugadores disponibles, sin completar las posiciones ausentes.',
-    V06:'Extremos del movimiento sin balón registrado. La línea discontinua une los extremos.',
+    V06:'Movimiento sin balón declarado. Los puntos internos muestran cambios de trayectoria cuando constan.',
     V07:'Eventos ordenados por tiempo del archivo, con su descripción y base.',
     V08:'Recuento de eventos ubicados en celdas del campo. Describe la muestra disponible.',
     V09:'Muestras de balón con dirección de ataque conocida. El orden temporal no demuestra una trayectoria.',
@@ -36,82 +37,236 @@ const ClipVisuals = (() => {
     V16:'Intervalos y observaciones de evidencia. Selecciona un intervalo para navegar al vídeo.',
     V17:'Recuento de eventos observados en la muestra. La cobertura depende de lo comunicado.',
     V18:'Intervalos de posesión declarados. Los huecos y equipos desconocidos permanecen sin asignar.',
-    V19:'Campo 2D con cobertura parcial del balón y de los jugadores identificados. Los tramos son aproximaciones visuales. Las referencias atenuadas carecen de evidencia en el instante actual.'
+    V19:'Campo 2D con cobertura parcial. El borde discontinuo indica una estimación visual y la referencia atenuada carece de evidencia actual. El aro amarillo indica posesión explícita.'
   };
   const basisNames = {observed:'Observado', estimated:'Estimado', interpreted:'Interpretativo', hypothetical:'Hipotético'};
   const outcomeNames = {successful:'Completado', unsuccessful:'No completado', unknown:'Resultado desconocido'};
   const palette = ['#b99aff','#55d9c0','#ffbe72','#82baff','#f39acb','#d3d982'];
   const inRegion = (p, r) => p.x >= r.start.x && p.x <= r.end.x && p.y >= r.start.y && p.y <= r.end.y;
-  // The contract uses one pitch coordinate system and one ball. Team changes
-  // describe possession, so they do not by themselves break a ball track.
+  // Piecewise presentation paths. All times and identities come from the report.
   function reconstruction(d) {
     const coord=d.coordinate_system, events=index(rows(d,'events')), evidence=index(rows(d,'evidence'));
-    const tracks=new Map(), ball='';
-    const valid=p=>coord && p && Number.isFinite(p.x) && Number.isFinite(p.y) &&
+    const players=index(rows(d,'players')), movements=index(rows(d,'movements'));
+    const raw=new Map(), result=new Map(), ball='';
+    if(!coord)return result;
+    const valid=p=>p && Number.isFinite(p.x) && Number.isFinite(p.y) &&
       p.x>=0 && p.y>=0 && p.x<=(coord.system==='metres'?coord.length_m:100) &&
       p.y<=(coord.system==='metres'?coord.width_m:100);
-    function add(id,t,p,source,basis,team) {
+    const add=(id,t,p,source,basis,team,series,links=[])=>{
       if(!Number.isFinite(t)||t<0||!valid(p))return;
-      if(!tracks.has(id))tracks.set(id,[]);
-      tracks.get(id).push({time:t,point:p,source,basis,team});
-    }
-    for(const b of rows(d,'ball_positions').filter(physical))add(ball,b.time_s,b.point,b.id,b.basis,b.team_id);
+      if(!raw.has(id))raw.set(id,[]);
+      raw.get(id).push({time:t,point:p,source,basis,team,series,links:[...links]});
+    };
+    const gaps=rows(d,'visibility_gaps').filter(physical);
+    const blocked=(id,a,b)=>gaps.some(g=>(g.subject==='scene'||
+      (id===ball?g.subject==='ball':g.subject==='player'&&g.player_id===id)) &&
+      g.start_s<b && g.end_s>a);
+    const covered=(r,e,start,end)=>{
+      const ids=[...(r.evidence_ids||[]),...(e.evidence_ids||[])];
+      return [...evidence.values()].some(x=>(ids.includes(x.id)||(x.event_ids||[]).includes(e.id)) &&
+        physical(x)&&x.start_s<=start&&x.end_s>=end);
+    };
+    for(const b of rows(d,'ball_positions').filter(physical))
+      add(ball,b.time_s,b.point,b.id,b.basis,b.team_id,null,b.evidence_ids||[]);
     for(const s of rows(d,'player_snapshots').filter(physical))
-      for(const p of s.players||[])add(p.player_id,s.time_s,p.point,s.id,s.basis);
+      for(const p of s.players||[])add(p.player_id,s.time_s,p.point,s.id,s.basis,null,null,s.evidence_ids||[]);
+    const paths=new Map();
     for(const m of rows(d,'movements').filter(physical)) {
-      if(!m.player_id||!(m.end_s>m.start_s))continue;
-      add(m.player_id,m.start_s,m.start,m.id,m.basis);
-      add(m.player_id,m.end_s,m.end,m.id,m.basis);
+      if(!players.has(m.player_id)||!(m.end_s>m.start_s))continue;
+      const pts=[{time_s:m.start_s,point:m.start},...(m.waypoints||[]),{time_s:m.end_s,point:m.end}];
+      if(pts.some((p,i)=>!Number.isFinite(p.time_s)||(i&&p.time_s<=pts[i-1].time_s)))continue;
+      for(const p of pts)add(m.player_id,p.time_s,p.point,m.id,m.basis,null,m.id);
+      if(!paths.has(m.player_id))paths.set(m.player_id,[]);
+      paths.get(m.player_id).push({id:m.id,pts:pts.filter(p=>valid(p.point))});
     }
-    // An event time alone does not establish a flight duration. Only anchor
-    // a completed pass when its declared interval is covered by linked evidence.
+    const flights=[];
     for(const p of rows(d,'passes').filter(physical)) {
       const e=events.get(p.event_id);
-      if(p.outcome!=='successful'||!e||!Number.isFinite(e.time_s)||!(e.end_s>e.time_s))continue;
-      const ids=[...(p.evidence_ids||[]),...(e.evidence_ids||[]),
-        ...[...evidence.values()].filter(x=>(x.event_ids||[]).includes(e.id)).map(x=>x.id)];
-      if(!ids.some(id=>{const x=evidence.get(id);return physical(x)&&x.start_s<=e.time_s&&x.end_s>=e.end_s;}))continue;
-      add(ball,e.time_s,p.start,p.id,p.basis,p.team_id);
-      add(ball,e.end_s,p.end,p.id,p.basis,p.team_id);
+      if(!e||!physical(e)||!['successful','unsuccessful'].includes(p.outcome)||
+         !Number.isFinite(e.time_s)||!(e.end_s>e.time_s)||!valid(p.start)||!valid(p.end)||
+         !covered(p,e,e.time_s,e.end_s))continue;
+      flights.push({id:p.id,start:e.time_s,end:e.end_s,a:p.start,b:p.end,basis:p.basis,team:p.team_id});
     }
     for(const s of rows(d,'shots').filter(physical)) {
-      const e=events.get(s.event_id);if(e)add(ball,e.time_s,s.origin,s.id,s.basis,s.team_id);
+      const e=events.get(s.event_id);
+      if(!e||!physical(e)||!Number.isFinite(e.time_s)||!(s.flight_end_s>e.time_s)||
+        !valid(s.origin)||!valid(s.destination)||!covered(s,e,e.time_s,s.flight_end_s))continue;
+      flights.push({id:s.id,start:e.time_s,end:s.flight_end_s,a:s.origin,b:s.destination,basis:s.basis,team:s.team_id});
     }
-    const result=new Map();
-    for(const [id,raw] of tracks) {
-      raw.sort((a,b)=>a.time-b.time);
+    for(const f of flights) {
+      add(ball,f.start,f.a,f.id,f.basis,f.team,f.id);
+      add(ball,f.end,f.b,f.id,f.basis,f.team,f.id);
+    }
+    const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+    const conflicts=new Map();
+    for(const [id,list] of paths){
+      const bad=[];
+      let until=-1;
+      const spans=list.filter(p=>p.pts.length>1).map(p=>[p.pts[0].time_s,p.pts.at(-1).time_s])
+        .sort((a,b)=>a[0]-b[0]);
+      // Overlapping movement declarations cannot establish a unique path.
+      for(const [start,end] of spans){
+        if(start<until)bad.push([start,Math.min(end,until)]);
+        until=Math.max(until,end);
+      }
+      conflicts.set(id,bad);
+      // A snapshot inside a movement is another anchor for that path.
+      // Its position can differ from a straight estimate between endpoints.
+      for(const n of raw.get(id)||[])if(!n.series){
+        const supporting=list.filter(p=>p.pts.length>1&&p.pts[0].time_s<=n.time&&n.time<=p.pts.at(-1).time_s);
+        if(supporting.length)n.seriesSet=new Set(supporting.map(p=>p.id));
+      }
+    }
+    const ballBad=[];
+    const flightAt=(f,t)=>({x:f.a.x+(f.b.x-f.a.x)*(t-f.start)/(f.end-f.start),
+      y:f.a.y+(f.b.y-f.a.y)*(t-f.start)/(f.end-f.start)});
+    for(let i=0;i<flights.length;i++){
+      const f=flights[i];
+      if(blocked(ball,f.start,f.end))ballBad.push([f.start,f.end]);
+      for(let j=i+1;j<flights.length;j++){
+        const h=flights[j],a=Math.max(f.start,h.start),b=Math.min(f.end,h.end);
+        if(b>a)ballBad.push([a,b]);
+      }
+      for(const n of raw.get(ball)||[])if(n.time>f.start&&n.time<f.end &&
+        distance(n.point,flightAt(f,n.time))>2)ballBad.push([f.start,f.end]);
+    }
+    // Unknown flight bounds are barriers. An event time alone cannot establish flight.
+    const barriers=[];
+    for(const group of ['passes','shots'])for(const r of rows(d,group).filter(physical)){
+      const e=events.get(r.event_id);
+      if(e&&!flights.some(f=>f.id===r.id))barriers.push([e.time_s,e.end_s>e.time_s?e.end_s:e.time_s]);
+    }
+    for(const s of rows(d,'shots').filter(physical)){
+      const e=events.get(s.event_id);
+      if(e&&physical(e)&&!flights.some(f=>f.id===s.id))
+        add(ball,e.time_s,s.origin,s.id,s.basis,s.team_id);
+    }
+    const tooFast=(id,a,b)=>{
+      const metric=['known','assumed'].includes(coord.scale);
+      const sx=metric&&coord.system==='pitch_percent'?coord.length_m/100:1;
+      const sy=metric&&coord.system==='pitch_percent'?coord.width_m/100:1;
+      return Math.hypot((b.point.x-a.point.x)*sx,(b.point.y-a.point.y)*sy)/(b.time-a.time)>(id===ball?35:12);
+    };
+    for(const [id,items] of raw) {
+      items.sort((a,b)=>a.time-b.time);
       const nodes=[];
-      for(const n of raw) {
+      for(const n of items) {
         const last=nodes[nodes.length-1];
-        if(last&&last.time===n.time) {
-          if(Math.hypot(last.point.x-n.point.x,last.point.y-n.point.y)>1e-6)last.conflict=true;
-        } else nodes.push({...n});
+        if(last&&last.time===n.time){
+          if(distance(last.point,n.point)>1e-6)last.conflict=true;
+          (last.seriesSet||=new Set([last.series])).add(n.series);
+          last.links.push(...n.links);
+          if(n.basis==='observed')last.basis='observed';
+        }else nodes.push({...n});
       }
-      const segments=[];
-      for(let i=1;i<nodes.length;i++) {
+      const bad=id===ball?ballBad:(conflicts.get(id)||[]), segments=[];
+      for(let i=1;i<nodes.length;i++){
         const a=nodes[i-1],b=nodes[i],dt=b.time-a.time;
-        const metric=['known','assumed'].includes(coord.scale);
-        const sx=metric&&coord.system==='pitch_percent'?coord.length_m/100:1;
-        const sy=metric&&coord.system==='pitch_percent'?coord.width_m/100:1;
-        const speed=Math.hypot((b.point.x-a.point.x)*sx,(b.point.y-a.point.y)*sy)/dt;
-        if(!a.conflict&&!b.conflict&&dt>0&&Number.isFinite(speed)&&speed<=(id===ball?35:12))
-          segments.push({a,b});
+        const shared=(a.seriesSet||new Set([a.series]));
+        const common=[...(b.seriesSet||new Set([b.series]))].filter(x=>x&&shared.has(x));
+        const series=common.length>0;
+        const links=[...a.links.filter(x=>b.links.includes(x)),
+          ...common.flatMap(x=>movements.get(x)?.evidence_ids||[])];
+        const supported=links.some(id=>{const e=evidence.get(id);
+          return physical(e)&&e.start_s<=a.time&&e.end_s>=b.time;});
+        const flight=id===ball&&flights.find(f=>f.start<=a.time&&b.time<=f.end);
+        // A schematic bridge between compatible anchors is not evidence of flight.
+        // Explicit gaps, conflicts and incompatible displacement block interpolation.
+        if(!a.conflict&&!b.conflict&&dt>0&&!blocked(id,a.time,b.time)&&
+          !bad.some(([x,y])=>a.time<y&&b.time>x)&&!tooFast(id,a,b))
+          segments.push({a,b,flight:!!flight,supported});
       }
-      result.set(id,{nodes,segments});
+      result.set(id,{nodes,segments,bad,blocked,id});
+    }
+    const holders=[];
+    for(const p of rows(d,'possession_intervals')){
+      const player=players.get(p.player_id);
+      if(p.basis!=='observed'||!player||!p.team_id||player.team_id!==p.team_id||
+        !result.has(p.player_id))continue;
+      const linked=(p.evidence_ids||[]).some(id=>{const e=evidence.get(id);
+        return e?.basis==='observed'&&e.start_s<=p.start_s&&e.end_s>=p.end_s;});
+      if(!linked)continue;
+      holders.push(p);
+    }
+    // Conflicting possession intervals never establish a holder.
+    const safe=holders.filter(p=>!rows(d,'possession_intervals').some(q=>q!==p&&
+      q.start_s<p.end_s&&p.start_s<q.end_s)&&
+      ![...flights.map(f=>[f.start,f.end]),...barriers].some(([a,b])=>
+        a<p.end_s&&(b>a?b>p.start_s:a>=p.start_s)));
+    if(safe.length&&!result.has(ball))result.set(ball,{nodes:[],segments:[],bad:ballBad,blocked,id:ball});
+    if(result.has(ball)){
+      const track=result.get(ball);
+      track.holders=safe;track.tracks=result;
+      // Do not follow a holder when an observed ball sample contradicts that path.
+      track.holders=safe.filter(p=>!(track.nodes||[]).some(n=>{
+        if(n.time<p.start_s||n.time>=p.end_s||n.basis!=='observed')return false;
+        const q=trackAt(result.get(p.player_id),n.time);
+        return q&&q.kind!=='reference'&&q.point&&distance(n.point,q.point)>2;
+      }));
     }
     return result;
   }
   function trackAt(track,t) {
-    if(!track||!Number.isFinite(t)||!track.nodes.length)return null;
+    if(!track||!Number.isFinite(t))return null;
+    const ambiguous=track.bad?.some(([a,b])=>a<=t&&t<b);
+    if(track.blocked?.(track.id,t,t+1e-9)||track.id===''&&ambiguous)
+      return {point:null,time:t,kind:'gap'};
+    const flight=track.segments.find(s=>s.flight&&s.a.time<=t&&t<=s.b.time);
+    const holder=!flight&&track.holders?.find(p=>p.start_s<=t&&t<p.end_s);
+    if(holder){
+      const p=trackAt(track.tracks.get(holder.player_id),t);
+      if(p&&(p.kind==='sample'||p.kind==='interpolated'&&p.supported))
+        return {...p,kind:'possession',team:holder.team_id,player:holder.player_id};
+    }
+    if(!track.nodes.length)return null;
     const exact=track.nodes.find(n=>n.time===t);
-    if(exact)return {point:exact.point,time:exact.time,kind:exact.conflict?'reference':'sample'};
+    if(exact)return {point:exact.conflict?null:exact.point,time:exact.time,
+      basis:exact.basis,team:exact.team,player:exact.player,kind:exact.conflict?'gap':'sample'};
+    if(ambiguous)return {point:null,time:t,kind:'gap'};
     const segment=track.segments.find(({a,b})=>a.time<t&&t<b.time);
     if(segment) {
       const {a,b}=segment,f=(t-a.time)/(b.time-a.time);
-      return {point:{x:a.point.x+(b.point.x-a.point.x)*f,y:a.point.y+(b.point.y-a.point.y)*f},time:t,kind:'interpolated'};
+      return {point:{x:a.point.x+(b.point.x-a.point.x)*f,y:a.point.y+(b.point.y-a.point.y)*f},time:t,
+        team:a.team===b.team?a.team:null,player:a.player===b.player?a.player:null,supported:segment.supported,kind:'interpolated'};
     }
-    const previous=[...track.nodes].reverse().find(n=>n.time<=t)||track.nodes[0];
-    return {point:previous.point,time:previous.time,kind:'reference'};
+    if(track.strict)return null;
+    const previous=[...track.nodes].reverse().find(n=>n.time<=t);
+    if(!previous)return null;
+    return {point:previous.conflict?null:previous.point,time:previous.time,kind:previous.conflict?'gap':'reference'};
+  }
+  function trackingTracks(d) {
+    const samples=[...rows(d,'tracking_samples')].sort((a,b)=>a.time_s-b.time_s);
+    const players=index(rows(d,'players')), tracks=new Map(), gaps=rows(d,'visibility_gaps').filter(physical);
+    function add(id,s,p,i,player=null) {
+      if(!p)return;
+      if(gaps.some(g=>(g.subject==='scene'||(id===''?g.subject==='ball':g.subject==='player'&&g.player_id===id))&&
+        g.start_s<=s.time_s&&s.time_s<g.end_s))return;
+      if(!tracks.has(id))tracks.set(id,{nodes:[],segments:[],strict:true,id});
+      tracks.get(id).nodes.push({time:s.time_s,point:p,basis:'estimated',index:i,
+        team:players.get(id)?.team_id||players.get(player)?.team_id,player});
+    }
+    samples.forEach((s,i)=>{
+      for(const p of s.players||[])add(p.player_id,s,p.point,i);
+      add('',s,s.ball,i,s.carrier_id||null);
+    });
+    for(const [id,tr] of tracks)for(let i=1;i<tr.nodes.length;i++){
+      const a=tr.nodes[i-1],b=tr.nodes[i],dt=b.time-a.time;
+      const blocked=gaps.some(g=>(g.subject==='scene'||(id===''?g.subject==='ball':
+        g.subject==='player'&&g.player_id===id))&&g.start_s<b.time&&g.end_s>a.time);
+      const c=d.coordinate_system, sx=c?.system==='pitch_percent'&&c.length_m?c.length_m/100:1,
+        sy=c?.system==='pitch_percent'&&c.width_m?c.width_m/100:1;
+      const speed=Math.hypot((b.point.x-a.point.x)*sx,(b.point.y-a.point.y)*sy)/dt;
+      if(b.index===a.index+1&&dt>0&&dt<=1.6&&!blocked&&speed<=(id===''?35:12))
+        tr.segments.push({a,b});
+    }
+    tracks.carrierAt=t=>{
+      const i=samples.findIndex(s=>s.time_s>=t);
+      if(i<0)return null;
+      const b=samples[i],a=samples[i-1];
+      if(b.time_s===t)return b.carrier_id||null;
+      return a&&b.time_s-a.time_s<=1.6&&a.carrier_id&&a.carrier_id===b.carrier_id?a.carrier_id:null;
+    };
+    return tracks;
   }
   const viewModes={V01:'approximate',V02:'static',V19:'approximate'};
   const defaultMode=key=>viewModes[key]||'discrete';
@@ -234,7 +389,7 @@ const ClipVisuals = (() => {
       }
     }
     for (const m of rows(d,'movements').filter(physical))
-      if (m.kind === 'off_ball' && present(m.start,m.end)) add('V06',m,m.start_s,m.end_s,playerTeam(m.player_id),[m.player_id]);
+      if (m.kind === 'off_ball' && movementPoints(m).length>=2) add('V06',m,m.start_s,m.end_s,playerTeam(m.player_id),[m.player_id]);
     for (const e of rows(d,'events')) {
       const ids=eventIds.get(e.id)||[];
       add('V07',e,e.time_s,e.end_s,e.team_id,ids);
@@ -274,15 +429,16 @@ const ClipVisuals = (() => {
       add('V18',r,r.start_s,r.end_s,r.team_id);
     for(const b of ball)add('V19',b,b.time_s,null,b.team_id,[],{kind:'ball'});
     for(const s of snaps)if(s.players.length)add('V19',s,s.time_s,null,null,s.players.map(p=>p.player_id),{kind:'snapshot'});
-    for(const m of rows(d,'movements').filter(physical))if(present(m.start,m.end))
+    for(const m of rows(d,'movements').filter(physical))if(movementPoints(m).length)
       add('V19',m,m.start_s,m.end_s,playerTeam(m.player_id),[m.player_id],{kind:'movement'});
     for(const p of rows(d,'passes').filter(physical))if(present(p.start,p.end))
       add('V19',p,eventTime(p),null,p.team_id,[p.from_player_id,p.to_player_id],{kind:'pass'});
     for(const s of rows(d,'shots').filter(physical))if(s.origin)
       add('V19',s,eventTime(s),null,s.team_id,[s.player_id],{kind:'shot'});
+    for(const s of rows(d,'tracking_samples'))add('V19',s,s.time_s,null,null,s.players.map(p=>p.player_id),{kind:'tracking'});
     let extent = 0;
     for (const key of ['events','possession_intervals','ball_positions','player_snapshots','movements',
-      'spaces','tactical_structures','evidence']) for(const r of rows(d,key))
+      'spaces','tactical_structures','evidence','tracking_samples']) for(const r of rows(d,key))
       extent=Math.max(extent,r.time_s||0,r.start_s||0,r.end_s||0);
     const limits = [duration,d.metadata?.duration_s].filter(Number.isFinite);
     const declared = limits.length ? Math.min(...limits) : null;
@@ -297,7 +453,7 @@ const ClipVisuals = (() => {
       for(let i=0;i<all.length-1;i++)neighbors.set(all[i].id,all[i+1]);
     }
     return {d, flags, data, teams, players, events, types, limit, truncated, passSequence, neighbors,
-      tracks:reconstruction(d), declared:Number.isFinite(declared)};
+      tracks:reconstruction(d), trackingTracks:trackingTracks(d), declared:Number.isFinite(declared)};
   }
   function filterRecords(list, f, key) {
     if(f.team && f.player && f.playerTeams.get(f.player) && f.playerTeams.get(f.player)!==f.team) return [];
@@ -322,7 +478,7 @@ const ClipVisuals = (() => {
     return {x,y,w,h,xmax,ymax, point:p=>[x+w*p.x/xmax,y+h*p.y/ymax]};
   }
   const api = {names,groups,descriptions,basisNames,build,filterRecords,pitchGeometry,sampleAt,interpolate,passNetwork,
-    reconstruction,trackAt,defaultMode,aggregate};
+    reconstruction,trackingTracks,trackAt,defaultMode,aggregate};
   if (typeof document === 'undefined') return api;
   function html(tag, cls, value) {
     const n=document.createElement(tag); if (cls) n.className=cls;
@@ -403,8 +559,9 @@ const ClipVisuals = (() => {
   }
   function playerGlyph(root,xy,m,id,action=null,reference=false,team=null,status='') {
     const c=color(m,m.players.get(id)?.team_id||team), title=(id?rosterLabel(m,id):'Jugador desconocido')+(status?' · '+status:'');
+    const estimated=status && !status.startsWith('Muestra observada') && !reference;
     const n=mark(root,'circle',{cx:xy[0],cy:xy[1],r:10,fill:c,'fill-opacity':reference?.35:1,
-      stroke:'#181622','stroke-width':1.7},title,action);
+      stroke:estimated?'#f0e2ff':'#181622','stroke-width':1.7,'stroke-dasharray':estimated?'3 2':null},title,action);
     const jersey=playerMarker(m,id);
     if(jersey)label(root,xy[0],xy[1]+3.5,jersey,{'text-anchor':'middle','font-size':9,
       fill:reference?'#d8cce8':'#181622','font-weight':700});
@@ -422,15 +579,18 @@ const ClipVisuals = (() => {
     const t=view.cursor, f=m.filter||{}, tracks=m.tracks;
     const allowed=id=>id===''?true:(!f.team||m.players.get(id)?.team_id===f.team)&&(!f.player||id===f.player);
     const inRange=n=>n.time>=f.from&&n.time<=f.to;
-    let references=0, interpolated=0;
+    let references=0, interpolated=0, gaps=0, shown=0;
     for(const [id,track] of tracks) {
       if(key==='V01'&&id!=='' || !allowed(id))continue;
       const eligible=n=>inRange(n)&&(key!=='V01'||!f.team||n.team===f.team);
       const nodes=track.nodes.filter(eligible);
-      if(!nodes.length)continue;
+      if(!nodes.length&&!track.holders?.some(p=>p.start_s<=t&&t<p.end_s))continue;
       const visibleSegments=track.segments.filter(s=>eligible(s.a)&&eligible(s.b));
-      const local={nodes,segments:visibleSegments};
+      const local={...track,nodes,segments:visibleSegments};
       const p=trackAt(local,t);if(!p)continue;
+      if(!p.point){gaps++;continue;}
+      if(id===''&&f.team&&p.team!==f.team)continue;
+      if(id===''&&f.player&&p.player!==f.player)continue;
       const ink=id===''?'#f8e9ae':color(m,m.players.get(id)?.team_id);
       if(view.trails)for(const {a,b} of visibleSegments) {
         if(t<=a.time)continue;
@@ -443,15 +603,28 @@ const ClipVisuals = (() => {
         const xy=g.point(n.point);circle(root,xy[0],xy[1],3,{fill:ink,'fill-opacity':.6,stroke:'#181622'});
       }
       const xy=g.point(p.point),ref=p.kind==='reference';
-      if(ref)references++;if(p.kind==='interpolated')interpolated++;
-      const title=(id===''?'Balón':rosterLabel(m,id))+' · '+(ref?'Referencia puntual':p.kind==='sample'?'Muestra registrada':'Interpolación visual')+' · '+time(p.time);
-      if(id==='')mark(root,'circle',{cx:xy[0],cy:xy[1],r:8,fill:ink,'fill-opacity':ref?.35:1,
-        stroke:'#181622','stroke-width':2},title,null);
-      else playerGlyph(root,xy,m,id,null,ref,null,(ref?'Referencia puntual':p.kind==='sample'?'Muestra registrada':'Interpolación visual')+' · '+time(p.time));
+      shown++;if(ref)references++;if(p.kind==='interpolated')interpolated++;
+      const status=ref?'Referencia puntual':p.kind==='possession'?'Posesión explícita · estimación visual':
+        p.kind==='sample'?(p.basis==='estimated'?'Muestra estimada':'Muestra observada'):'Interpolación visual';
+      const title=(id===''?'Balón':rosterLabel(m,id))+' · '+status+' · '+time(p.time);
+      if(id===''&&view.tracking){
+        const carrier=p.player&&allowed(p.player)?trackAt(tracks.get(p.player),t):null;
+        const shared=carrier?.point&&Math.hypot(carrier.point.x-p.point.x,carrier.point.y-p.point.y)<1e-6;
+        mark(root,'circle',{cx:xy[0],cy:xy[1],r:shared?15:7,fill:shared?'none':ink,
+          stroke:shared?ink:null,'stroke-width':shared?2:null,'stroke-dasharray':shared?'4 2':null},title,null);
+      }
+      else if(id===''&&p.kind==='possession')mark(root,'circle',{cx:xy[0],cy:xy[1],r:15,fill:'none',
+        stroke:ink,'stroke-width':2,'stroke-dasharray':'4 2'},title,null);
+      else if(id==='')mark(root,'circle',{cx:xy[0],cy:xy[1],r:8,fill:ink,'fill-opacity':ref?.35:1,
+        stroke:p.kind==='sample'&&p.basis==='observed'?'#181622':'#fff',
+        'stroke-width':2,'stroke-dasharray':p.kind==='sample'&&p.basis==='observed'?null:'3 2'},title,null);
+      else playerGlyph(root,xy,m,id,null,ref,null,status+' · '+time(p.time));
+      if(view.tracking&&id!==''&&tracks.carrierAt?.(t)===id&&!ref)
+        circle(root,xy[0],xy[1],15,{fill:'none',stroke:'#f8e9ae','stroke-width':2,'stroke-dasharray':'4 2'});
       if(ref)append(root,'title',{},title);
     }
     label(root,380,472,'Reconstrucción aproximada · interpolada',{'text-anchor':'middle',fill:'#e5d8ff','font-weight':700});
-    label(root,380,491,references?references+' referencias atenuadas · sin evidencia actual':
+    label(root,380,491,!shown&&view.tracking?'Sin muestras de tracking válidas en este instante':gaps?'Huecos o conflictos sin reconstruir · '+gaps:references?references+' referencias atenuadas · sin evidencia actual':
       interpolated?'Tramos visuales entre extremos registrados':'Muestras en el instante seleccionado',
       {'text-anchor':'middle','font-size':12});
   }
@@ -459,6 +632,10 @@ const ClipVisuals = (() => {
     line(root,a[0],a[1],b[0],b[1],{stroke:c,'stroke-width':2.5,'stroke-dasharray':dash?'6 5':null});
     circle(root,a[0],a[1],3,{fill:c});
     circle(root,b[0],b[1],4,{fill:'none',stroke:c,'stroke-width':2});
+  }
+  function movementLine(root,g,v,c) {
+    const points=movementPoints(v);
+    for(let i=1;i<points.length;i++)segment(root,g.point(points[i-1]),g.point(points[i]),c);
   }
   function rowTitle(m,r) {
     return (Number.isFinite(r.time)?time(r.time)+' · ':'')+(basisNames[r.basis]||'')+(r.team?' · '+teamName(m,r.team):'');
@@ -573,9 +750,22 @@ const ClipVisuals = (() => {
     if(key==='V19') {
       const r=selected||list[0];
       if(r) {
+        if(r.kind==='tracking'){
+          const visible=r.r.players.filter(p=>(!m.filter?.player||p.player_id===m.filter.player)&&
+            (!m.filter?.team||m.players.get(p.player_id)?.team_id===m.filter.team));
+          const carrier=visible.find(p=>p.player_id===r.r.carrier_id);
+          for(const p of visible){
+            const xy=g.point(p.point);playerGlyph(root,xy,m,p.player_id,selectMark(r),false,null,'Muestra estimada');
+            if(p===carrier)circle(root,xy[0],xy[1],15,{fill:'none',stroke:'#f8e9ae','stroke-width':2,'stroke-dasharray':'4 2'});
+          }
+          if(r.r.ball&&(!m.filter?.player&&!m.filter?.team||carrier)){
+            const xy=g.point(r.r.ball),shared=carrier&&Math.hypot(carrier.point.x-r.r.ball.x,carrier.point.y-r.r.ball.y)<1e-6;
+            if(!shared)dot(root,xy,'#f8e9ae','Balón · tracking estimado',selectMark(r),true);
+          }
+        }
         if(r.kind==='ball')markDot(r,r.r.point,'#f8e9ae',9);
         if(r.kind==='snapshot')for(const p of r.r.players)playerGlyph(root,g.point(p.point),m,p.player_id,selectMark(r));
-        if(r.kind==='movement'){segment(root,g.point(r.r.start),g.point(r.r.end),color(m,r.team));playerGlyph(root,g.point(r.r.end),m,r.r.player_id,selectMark(r));}
+        if(r.kind==='movement'){movementLine(root,g,r.r,color(m,r.team));playerGlyph(root,g.point(movementPoints(r.r).at(-1)),m,r.r.player_id,selectMark(r));}
         if(r.kind==='pass'){segment(root,g.point(r.r.start),g.point(r.r.end),color(m,r.team));playerGlyph(root,g.point(r.r.start),m,r.r.from_player_id,selectMark(r),false,r.team);playerGlyph(root,g.point(r.r.end),m,r.r.to_player_id,selectMark(r),false,r.team);}
         if(r.kind==='shot')playerGlyph(root,g.point(r.r.origin),m,r.r.player_id,selectMark(r),false,r.team);
         label(root,380,483,'Referencia registrada · '+time(r.time),{'text-anchor':'middle'});
@@ -681,8 +871,8 @@ const ClipVisuals = (() => {
         const right=xy[0]>g.x+g.w*.8;
         label(root,xy[0]+(right?-12:12),xy[1]-10,['Remate',playerMarker(m,v.player_id)].filter(Boolean).join(' · '),{'font-size':13,fill:'#fff','text-anchor':right?'end':'start'});
       } else {
-        segment(root,g.point(v.start),g.point(v.end),c,key==='V06'||v.outcome==='unsuccessful');
-        playerGlyph(root,g.point(v.end),m,v.player_id,selectMark(r));
+        movementLine(root,g,v,c);
+        playerGlyph(root,g.point(movementPoints(v).at(-1)),m,v.player_id,selectMark(r));
       }
     }
     if (key==='V05'||key==='V12'||key==='V13') {
@@ -939,12 +1129,13 @@ const ClipVisuals = (() => {
     const tabs=html('div','tac-tabs');tabs.setAttribute('aria-label','Visualizaciones del grupo');shell.append(tabs);
     const body=html('div','tac-body');shell.append(body);
     let mode=saved.mode||defaultMode(key), speed=[.5,1,1.5,2].includes(saved.speed)?saved.speed:1;
-    let trails=saved.trails!==false, originals=!!saved.originals;
+    const hasTracking=rows(d,'tracking_samples').some(s=>s.ball||s.players?.length);
+    let trails=saved.trails!==false, originals=!!saved.originals, tracking=!!saved.tracking && hasTracking;
     const rootGroup=k=>groups.findIndex(g=>g[1].includes(k));
     let group=rootGroup(key);
     function save(notify=true) {
       Object.assign(saved,{key,filter:{team:filter.team,player:filter.player,from:filter.from,to:filter.to},selected,cursor,follow,
-        loop,interpolation,cameraConfirmed,densityMode,page,categoryPage,mode,speed,trails,originals});
+        loop,interpolation,cameraConfirmed,densityMode,page,categoryPage,mode,speed,trails,originals,tracking});
       if(notify && shell.isConnected) shell.dispatchEvent(new CustomEvent('clip-chart-change',{bubbles:true}));
     }
     function stop() {playing=false;if(animation!==null)cancelAnimationFrame(animation);animation=null;}
@@ -1017,7 +1208,8 @@ const ClipVisuals = (() => {
       const filteredPasses=filterRecords(model.passSequence,model.filter,'V03');
       const network=model.passSequence.every(r=>Number.isFinite(r.time))?passNetwork(filteredPasses,d,filter):null;
       const sequence=(key==='V03'&&!network)||(key==='V08'&&model.passSequence.length && densityMode!=='density');
-      const source=sequence?model.passSequence:model.data[key];
+      const source=sequence?model.passSequence:key==='V19'?
+        model.data[key].filter(r=>tracking?r.kind==='tracking':r.kind!=='tracking'):model.data[key];
       const orderOnly=source.length>0 && source.some(r=>!Number.isFinite(r.time));
       currentList=orderOnly?source.filter(r=>(!filter.team||r.team===filter.team)&&(!filter.player||r.ids.includes(filter.player))):
         filterRecords(source,model.filter,key);
@@ -1035,7 +1227,7 @@ const ClipVisuals = (() => {
       filterPanel.addEventListener('toggle',()=>{if(filterPanel.isConnected)filtersOpen=filterPanel.open;});
       const controls=html('div','tac-filters');filterPanel.append(controls);body.append(filterPanel);
       if(['V01','V19','V02'].includes(key)) {
-        const hasContinuous=[...model.tracks].some(([id,track])=>(key==='V19'||id==='')&&track.segments.length);
+        const hasContinuous=key==='V19'&&hasTracking || [...model.tracks].some(([id,track])=>(key==='V19'||id==='')&&track.segments.length);
         const modes=key==='V02'?[['static','Mapa estático'],['animated','Animado']]:
           [...(hasContinuous?[['approximate','Reconstrucción aproximada']]:[]),['discrete','Registros individuales']];
         const chosen=modes.some(([v])=>v===mode)?mode:modes[0][0];
@@ -1046,6 +1238,14 @@ const ClipVisuals = (() => {
           ['Mostrar trayectorias',trails,v=>trails=v],['Mostrar puntos originales',originals,v=>originals=v]]) {
           const l=html('label','tac-check'),c=html('input');c.type='checkbox';c.checked=value;
           c.addEventListener('change',()=>{change(c.checked);paint();save();});l.append(c,document.createTextNode(name));modeControls.append(l);
+        }
+        if(key==='V19'){
+          const l=html('label','tac-check'),c=html('input');c.type='checkbox';c.checked=tracking;
+          c.disabled=!hasTracking;c.dataset.focus='tracking-source';
+          c.addEventListener('change',()=>{tracking=c.checked;stop();selected='';drawBody();});
+          l.append(c,document.createTextNode('Mostrar tracking'));modeControls.append(l);
+          modeControls.append(html('p','tac-hint',c.disabled?'Sin muestras de tracking.':
+            tracking?'Fuente · tracking estimado por perspectiva.':'Fuente · reconstrucción interpretativa.'));
         }
         if(key==='V02'&&chosen==='animated')modeControls.append(html('p','tac-hint',
           'Sin intervalo respaldado, la aparición es un efecto visual sin duración de vuelo.'));
@@ -1190,11 +1390,11 @@ const ClipVisuals = (() => {
           visible=visible.slice(-200);
         const filteredNetwork=key==='V03'&&!sequence?network:null;
         if(key==='V02'&&continuous)visible=currentList.filter(r=>r.time<=cursor);
-        currentSVG=draw(model,key,filteredNetwork?visible.filter(r=>r.basis==='observed'&&r.ids.every(id=>filteredNetwork.has(id))):visible,
+        currentSVG=draw(key==='V19'&&tracking?{...model,tracks:model.trackingTracks}:model,key,filteredNetwork?visible.filter(r=>r.basis==='observed'&&r.ids.every(id=>filteredNetwork.has(id))):visible,
           selectedRecord,activate,categoryPage,{sequence,network:filteredNetwork,motion:false,cursor,exporting:!!options.exporting,
             records:options.exporting?currentList.filter(r=>r.time<=cursor).slice(-200):currentList,
             interpolate:interpolation&&cameraConfirmed,reconstruction:continuous&&['V01','V19'].includes(key),
-            passAnimated:key==='V02'&&continuous,trails,originals});
+            passAnimated:key==='V02'&&continuous,trails,originals,tracking:key==='V19'&&tracking});
         const existingSequence=stage.querySelector('.tac-sequence');
         if(!sequence || !existingSequence)stage.replaceChildren();
         if(sequence) {
@@ -1505,7 +1705,7 @@ const ClipVisuals = (() => {
       if(ids.includes(key)) {
         const target=html('div');
         const visual=render(target,d,flags,{duration:options.duration,model:baseModel,exporting:true,
-          saved:{key,filter:{...filter},cursor,follow:false,densityMode,selected,page,categoryPage,mode,speed,trails,originals}});
+          saved:{key,filter:{...filter},cursor,follow:false,densityMode,selected,page,categoryPage,mode,speed,trails,originals,tracking}});
         const snap=visual?.snapshot();visual?.dispose();
         if(snap)out.push({id:key,svg:snap.svg,note:['Vista seleccionada',names[key],
           filter.team&&teamName(model,filter.team),filter.player&&playerName(model,filter.player),

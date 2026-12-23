@@ -77,6 +77,11 @@ def recover_complete_clip(data, duration_s=None):
     for group in COLLECTIONS:
         req, opt = map(_fields, SPECS[group])
         for ident, record in indexes[group].items():
+            # Unknown additions cannot invalidate otherwise usable fields.
+            extra = set(record) - set(req) - set(opt)
+            if extra:
+                counts['invalid_optional'] += len(extra)
+                record = {k: v for k, v in record.items() if k not in extra}
             try: _obj(record, req, opt)
             except ReportError:
                 counts['invalid_record'] += 1
@@ -103,7 +108,7 @@ def recover_complete_clip(data, duration_s=None):
                 if kind.startswith('@') and value is not None: found.append((kind[1:], value))
                 elif kind.startswith('[]@'): found.extend((kind[3:], x) for x in value)
                 elif kind == 'nullable_team' and value is not None: found.append(('teams', value))
-                elif kind == 'positions': found.extend(('players', x['player_id']) for x in value)
+                elif kind in ('positions', 'sample_positions'): found.extend(('players', x['player_id']) for x in value)
                 elif kind == 'groups': found.extend(('players', p) for g in value for p in g['player_ids'])
                 if found:
                     if field in opt: optional[field] = found
@@ -120,6 +125,19 @@ def recover_complete_clip(data, duration_s=None):
                 else:
                     counts['invalid_record'] += 1
                     continue
+            if group == 'movements' and clean.get('waypoints'):
+                times = [clean['start_s']] + [p['time_s'] for p in clean['waypoints']] + [clean['end_s']]
+                if any(a >= b for a, b in zip(times, times[1:])):
+                    clean.pop('waypoints')
+                    counts['invalid_optional'] += 1
+            if group == 'visibility_gaps':
+                if clean['subject'] == 'player' and not clean.get('player_id'):
+                    counts['invalid_record'] += 1
+                    continue
+                if clean['subject'] != 'player' and clean.get('player_id'):
+                    clean.pop('player_id')
+                    optional.pop('player_id', None)
+                    counts['invalid_optional'] += 1
             if (group == 'causal_relations' and clean['from_event_id'] == clean['to_event_id']
                 or group in ('decisions', 'causal_relations') and clean['basis'] not in ('interpreted', 'hypothetical')):
                 counts['invalid_record'] += 1
@@ -144,26 +162,59 @@ def recover_complete_clip(data, duration_s=None):
     prune()
     # Check cross-record constraints against the surviving graph.
     by_id = {r['id']: r for g in COLLECTIONS for r in out.get(g) or []}
-    intervals = []
+    intervals = sorted((r['start_s'], r['end_s'], r['id']) for r in out.get('possession_intervals') or [])
+    sample_times = Counter(r['time_s'] for r in out.get('tracking_samples') or [])
+    # Neither member of an overlap can establish exclusive possession.
+    overlap = set()
+    furthest = None
+    for a, b, ident in intervals:
+        if furthest and a < furthest[0]:
+            overlap.update((ident, furthest[1]))
+        if furthest is None or b > furthest[0]: furthest = (b, ident)
     for group in COLLECTIONS:
         for record in out.get(group) or []:
             key = (group, record['id'])
             if key not in live: continue
             invalid = False
             if group == 'possession_intervals':
-                a, b = record['start_s'], record['end_s']
-                invalid = any(a < y and x < b for x, y in intervals)
-                if not invalid: intervals.append((a, b))
+                invalid = record['id'] in overlap
+                player = record.get('player_id')
+                if player and (('players', player) not in live or not record['team_id']
+                    or by_id[player].get('team_id') != record['team_id']):
+                    record.pop('player_id')
+                    optional_refs[(group, record['id'])].pop('player_id', None)
+                    counts['invalid_optional'] += 1
             if group in ('passes', 'shots'):
                 team = record.get('team_id')
                 if team and ('teams', team) not in live: team = None
                 event_team = by_id[record['event_id']].get('team_id')
                 if event_team and ('teams', event_team) not in live: event_team = None
-                invalid = bool(team and event_team and team != event_team)
+                if team and event_team and team != event_team:
+                    record.pop('team_id', None)
+                    optional_refs[(group, record['id'])].pop('team_id', None)
+                    counts['invalid_optional'] += 1
+                    team = None
                 for field in ('from_player_id', 'to_player_id', 'player_id'):
                     player = by_id.get(record.get(field), {})
                     player_team = player.get('team_id')
-                    if team and player_team and ('teams', player_team) in live and team != player_team: invalid = True
+                    expected = team or event_team
+                    if expected and player_team and ('teams', player_team) in live and expected != player_team:
+                        record.pop(field, None)
+                        optional_refs[(group, record['id'])].pop(field, None)
+                        counts['invalid_optional'] += 1
+                if group == 'shots' and record.get('flight_end_s') is not None:
+                    if record['flight_end_s'] <= by_id[record['event_id']]['time_s']:
+                        record.pop('flight_end_s')
+                        counts['invalid_optional'] += 1
+            if group == 'visibility_gaps' and record['subject'] == 'player':
+                invalid = ('players', record.get('player_id')) not in live
+            if group == 'tracking_samples':
+                if sample_times[record['time_s']] > 1: invalid = True
+                if record['basis'] != 'estimated': invalid = True
+                if record.get('carrier_id') and record['carrier_id'] not in {p['player_id'] for p in record['players']}:
+                    record.pop('carrier_id')
+                    optional_refs[(group, record['id'])].pop('carrier_id', None)
+                    counts['invalid_optional'] += 1
             if group == 'tactical_structures':
                 invalid = any(by_id[p].get('team_id') not in (None, record['team_id'])
                               for g in record['groups'] for p in g['player_ids'])

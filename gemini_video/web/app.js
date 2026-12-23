@@ -1128,10 +1128,15 @@ function drawClipSetup(state, root) {
   }
   extra.addEventListener('toggle', () => { if (extra.isConnected) state.extraOpen = extra.open; });
   const action = el('div', 'clip-action');
+  const trackingLabel = el('label', '', 'Generar tracking');
+  trackingLabel.title = 'Añade la solicitud de muestras estimadas de jugadores y balón cada segundo. No garantiza una frecuencia fija ni tracking preciso.';
+  const tracking = el('input'); tracking.type = 'checkbox'; tracking.checked = !!state.generateTracking;
+  tracking.addEventListener('change', () => { state.generateTracking = tracking.checked; });
+  trackingLabel.prepend(tracking);
   const analyze = el('button', 'primary', state.dto ? 'Analizar de nuevo' : 'Analizar clip');
   const status = el('span', 'report-status', state.message); status.setAttribute('role','status');
   const progress = el('progress'); progress.hidden = true;
-  action.append(analyze, progress, status); card.append(details, extra, action); root.append(card);
+  action.append(trackingLabel, analyze, progress, status); card.append(details, extra, action); root.append(card);
   let selecting = false;
   function choices(node, entries, value) {
     const existing = Array.from(node.options, o => [o.value, o.textContent]);
@@ -1160,6 +1165,7 @@ function drawClipSetup(state, root) {
     if (document.activeElement !== fps.node) fps.node.value = state.clipOptions?.fps || '';
     const locked = selecting || state.pending || !!current.busy;
     project.disabled = model.disabled = locked;
+    tracking.disabled = locked;
     for (const item of Object.values(inputs)) item.node.disabled = locked;
     analyze.disabled = locked || !state.filename || state.sourceChanged || !current.configured || !caps?.video;
     analyze.textContent = state.dto ? 'Analizar de nuevo' : 'Analizar clip';
@@ -1201,7 +1207,7 @@ function drawClipSetup(state, root) {
     const selection = state.selection;
     state.pending = true; state.startedAt = Date.now(); state.message = 'Iniciando análisis…'; sync();
     try {
-      if (!await api().analyze_clip(state.context, state.prompt, data)) throw Error();
+      if (!await api().analyze_clip(state.context, state.prompt, data, !!state.generateTracking)) throw Error();
       let response;
       do { await new Promise(resolve => setTimeout(resolve, 300)); response = await api().report_result('clip'); } while (response.busy);
       const attempt = response.result;

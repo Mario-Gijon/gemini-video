@@ -139,12 +139,12 @@ class ClipContractTests(unittest.TestCase):
 
     def test_prompt_requests_temporal_evidence_without_new_schema(self):
         prompt = clip_prompt()
-        self.assertEqual(CLIP_PROMPT_REVISION, 2)
+        self.assertEqual(CLIP_PROMPT_REVISION, 3)
         for phrase in ('version=1', 'player_id estable', 'jersey entero solo si es legible',
-                       'a lo largo del clip', 'cambios de posesión, pases largos y remates',
-                       'time_s/end_s del evento asociado solo si verificables',
-                       'oclusiones y huecos', 'sin rellenarlos', 'alternativa textual hipotética',
-                       'métricas de partido completo', 'cálculos derivados', 'cobertura e incertidumbre'):
+                       'TODOS los jugadores visibles relevantes', 'puntos temporales adaptativos',
+                       'waypoints', 'posesión individual verificada', 'flight_end_s',
+                       'oclusiones y huecos sin rellenarlos', 'alternativa textual hipotética',
+                       'métricas de partido completo', 'cálculos derivados', 'visibility_gaps'):
             self.assertIn(phrase, prompt)
         self.assertEqual(validate_clip(advanced_clip_fixture(), 12), advanced_clip_fixture())
 
@@ -266,7 +266,7 @@ class ClipDispatchTests(unittest.TestCase):
             bridge._clip_source = source_digest(bridge._media.fd)
             bridge._clip_selection = 'synthetic-selection'
             self.assertEqual(calls, [])
-            self.assertTrue(bridge.analyze_clip('contexto', 'foco', options))
+            self.assertTrue(bridge.analyze_clip('contexto', 'foco', options, tracking=True))
             self.assertFalse(bridge.analyze_clip('contexto', 'foco', options))
             gate.set()
             until = time.monotonic() + 5
@@ -276,6 +276,7 @@ class ClipDispatchTests(unittest.TestCase):
             self.assertEqual([c[0] for c in calls], ['upload','generate','delete'])
             prompt = calls[1][1]['contents'][0]['parts'][1]['text']
             self.assertIn('gemini-video-clips', prompt)
+            self.assertIn('Añade tracking_samples', prompt)
             self.assertIn('"focus": "foco"', prompt)
             self.assertNotIn('response_schema', calls[1][1]['config'])
             envelope = bridge._saved_attempts['clip'][0][0]
