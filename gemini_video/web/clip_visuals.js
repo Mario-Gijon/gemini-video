@@ -268,6 +268,8 @@ const ClipVisuals = (() => {
     return [p.name || p.role || 'Jugador '+([...m.players.keys()].indexOf(id)+1),jersey].filter(Boolean).join(' · ');
   }
   function playerLabel(m,id) {return playerName(m,id);}
+  function playerMarker(m,id) {const jersey=m.players.get(id)?.jersey;return present(jersey)?'#'+jersey:'J'+([...m.players.keys()].indexOf(id)+1);}
+  function rosterLabel(m,id) {return (present(m.players.get(id)?.jersey)?'':playerMarker(m,id)+' · ')+playerName(m,id)+' · '+teamName(m,m.players.get(id)?.team_id);}
   function eventName(m,e) { return m.types.get(e?.type_id)?.label || 'Evento'; }
   function baseSVG(title, height=500) {
       const root=svg('svg',{xmlns:NS,viewBox:'0 0 760 '+height,role:'group','aria-label':title, 'class':'tac-svg'});
@@ -346,6 +348,24 @@ const ClipVisuals = (() => {
       if (current && (current+' '+word).length>max) {lines.push(current);current=word;} else current+=(current?' ':'')+word;
     }
     if(current) lines.push(current);
+    return lines;
+  }
+  function wrappedLabel(value,width,fontSize) {
+    // Match the SVG text font and wrap on measured width, not an assumed
+    // character count (wide glyphs and long names must remain visible).
+    const ctx=document.createElement('canvas').getContext('2d');
+    if(!ctx)return wrappedLines(value,Math.floor(width/fontSize));
+    ctx.font=fontSize+'px system-ui, sans-serif';
+    const lines=[];let current='';
+    for(const word of String(value).trim().split(/\s+/)) {
+      if(current&&ctx.measureText(current+' '+word).width>width){lines.push(current);current='';}
+      if(ctx.measureText(word).width<=width){current+=(current?' ':'')+word;continue;}
+      for(const ch of Array.from(word)) {
+        if(current&&ctx.measureText(current+ch).width>width){lines.push(current);current='';}
+        current+=ch;
+      }
+    }
+    if(current)lines.push(current);
     return lines;
   }
   function textLines(root,x,y,lines,opts={}) {
@@ -582,12 +602,12 @@ const ClipVisuals = (() => {
       }
       for(const id of ids) {const p=coords.get(id),r=list.find(v=>v.ids.includes(id));
         dot(root,p,color(m,m.players.get(id)?.team_id),playerLabel(m,id),r?selectMark(r):null,false,10);
-        label(root,p[0],p[1]+25,'J'+([...m.players.keys()].indexOf(id)+1),{'text-anchor':'middle','font-size':12,fill:'#fff'});}
+        label(root,p[0],p[1]+25,playerMarker(m,id),{'text-anchor':'middle','font-size':12,fill:'#fff'});}
       label(root,380,view.network?483:compact?304:454,view.network?'Posición media observada · grosor = frecuencia':'Red de pases · '+list.length+' pases mostrados',{'text-anchor':'middle'});
       if(view.network && view.exporting) {
         let y=515;
         for(const id of ids) {
-          const ls=wrappedLines('J'+([...m.players.keys()].indexOf(id)+1)+' · '+playerName(m,id)+' · '+teamName(m,m.players.get(id)?.team_id),90);
+          const ls=wrappedLines(rosterLabel(m,id),90);
           if(y+ls.length*19>11950)break;
           textLines(root,25,y,ls,{'font-size':13});y+=ls.length*19+3;
         }
@@ -607,19 +627,26 @@ const ClipVisuals = (() => {
         label(root,Math.min(706,195+510*distances[i]/max),y+15,fmt(distances[i]),{'font-size':12,fill:'#fff'});});
     }
     if (key==='V07'||key==='V16') {
-      const height=Math.max(180,85+list.length*39); root.setAttribute('viewBox','0 0 760 '+height);
-      const left=165,right=720, span=Math.max(m.limit,1), px=t=>left+(right-left)*t/span;
+      const left=key==='V07'?250:165,right=720, span=Math.max(m.limit,1), px=t=>left+(right-left)*t/span;
+      const rows=list.map((r,i)=>{
+        const n=(view.records?.indexOf(r)??i)+1;
+        const lines=key==='V07'?wrappedLabel(eventName(m,r.r),left-30,13):['Evidencia '+n];
+        return {r,lines,height:Math.max(39,lines.length*19+12)};
+      });
+      const height=Math.max(180,85+rows.reduce((n,r)=>n+r.height,0));
+      root.setAttribute('viewBox','0 0 760 '+height);
       label(root,left,18,'Tiempo del archivo (s)',{'font-size':13});
       for(const f of [0,.25,.5,.75,1]) {const x=px(m.limit*f);line(root,x,34,x,height-22,{stroke:'#423b53','stroke-dasharray':'3 4'});
         label(root,x,31,fmt(m.limit*f),{'text-anchor':'middle','font-size':11});}
-      list.forEach((r,i)=>{const y=48+i*39;
-        const title=key==='V07'?eventName(m,r.r):key==='V16'?'Evidencia '+(i+1):teamName(m,r.team);
-        const n=(view.records?.indexOf(r)??i)+1;
-        label(root,left-10,y+15,key==='V16'?'Evidencia '+n:'Evento '+n,{'text-anchor':'end','font-size':12});
+      let y=48;
+      for(const {r,lines,height:rowHeight} of rows) {
+        const barY=y+(rowHeight-39)/2;
+        textLines(root,left-10,y+15,lines,{'text-anchor':'end','font-size':13});
         const end=Number.isFinite(r.end)?r.end:r.time, x=px(Math.min(r.time,end)), w=Math.abs(px(end)-px(r.time));
-        if(w>0) mark(root,'rect',{x,y,width:Math.max(3,w),height:21,rx:5,fill:color(m,r.team),'fill-opacity':r===selected?1:.75},describe(m,key,r),selectMark(r));
-        else dot(root,[x,y+10],color(m,r.team),describe(m,key,r),selectMark(r),r.basis==='estimated',6);
-      });
+        if(w>0) mark(root,'rect',{x,y:barY,width:Math.max(3,w),height:21,rx:5,fill:color(m,r.team),'fill-opacity':r===selected?1:.75},describe(m,key,r),selectMark(r));
+        else dot(root,[x,barY+10],color(m,r.team),describe(m,key,r),selectMark(r),r.basis==='estimated',6);
+        y+=rowHeight;
+      }
     }
     if (key==='V18') {
       root.setAttribute('viewBox','0 0 760 195');
@@ -652,11 +679,22 @@ const ClipVisuals = (() => {
       for(const r of list) {const id=r.r.type_id;counts.set(id,(counts.get(id)||0)+1);}
       const all=[...counts].sort((a,b)=>b[1]-a[1]), entries=all.slice(categoryPage*12,(categoryPage+1)*12);
       const max=Math.max(1,...all.map(x=>x[1]));
-      const strip=55+entries.length*42, height=Math.max(180,strip+80);root.setAttribute('viewBox','0 0 760 '+height);
-      label(root,210,20,'Eventos observados en la muestra (n)');
-      entries.forEach(([id,n],i)=>{const y=36+i*42;label(root,196,y+16,'Tipo '+(categoryPage*12+i+1),{'text-anchor':'end'});
+      const left=265, barWidth=440;
+      const rows=entries.map(([id,n])=>{
+        const name=m.types.get(id)?.label||'Evento';
+        const lines=wrappedLabel(name+' ('+n+')',left-30,15);
+        return {id,n,name,lines,height:Math.max(42,lines.length*19+12)};
+      });
+      const strip=55+rows.reduce((n,r)=>n+r.height,0), height=Math.max(180,strip+80);
+      root.setAttribute('viewBox','0 0 760 '+height);
+      label(root,left,20,'Eventos observados en la muestra (n)');
+      let y=36;
+      for(const {id,n,name,lines,height:rowHeight} of rows) {
+        textLines(root,left-15,y+16,lines,{'text-anchor':'end','font-size':15});
         const r=list.find(v=>v.r.type_id===id);
-        mark(root,'rect',{x:210,y,width:470*n/max,height:23,rx:5,fill:palette[0]},n+' eventos',selectMark(r));label(root,220+470*n/max,y+16,n,{fill:'#fff'});});
+        mark(root,'rect',{x:left,y:y+(rowHeight-42)/2,width:barWidth*n/max,height:23,rx:5,fill:palette[0]},name+' ('+n+')',selectMark(r));
+        y+=rowHeight;
+      }
       label(root,65,strip+12,'Momentos con eventos observados (s)',{'font-size':13});
       line(root,65,strip+34,710,strip+34);
       const ticks=list.map(r=>{const x=65+645*r.time/(m.limit||1);return 'M'+x+' '+(strip+27)+'v14';}).join(' ');
@@ -1006,22 +1044,13 @@ const ClipVisuals = (() => {
             .filter(id=>(!filter.team||playerTeams.get(id)===filter.team)&&(!filter.player||id===filter.player));
           const roster=html('div','tac-roster');
           for(const id of ids)roster.append(html('span','',
-            'J'+([...model.players.keys()].indexOf(id)+1)+' · '+playerName(model,id)+' · '+teamName(model,playerTeams.get(id))));
-          stage.append(roster);
-        }
-        if(key==='V17') {
-          const counts=new Map();
-          for(const r of currentList)counts.set(r.r.type_id,(counts.get(r.r.type_id)||0)+1);
-          const entries=[...counts].sort((a,b)=>b[1]-a[1]).slice(categoryPage*12,(categoryPage+1)*12);
-          const roster=html('div','tac-roster');
-          entries.forEach(([id,n],i)=>roster.append(html('span','',
-            'Tipo '+(categoryPage*12+i+1)+' · '+(model.types.get(id)?.label||'Evento')+' · '+n)));
+            rosterLabel(model,id)));
           stage.append(roster);
         }
         if(['V07','V16'].includes(key)) {
           const roster=html('div','tac-roster');
           currentList.forEach((r,i)=>roster.append(html('span','',
-            (key==='V16'?'Evidencia ':'Evento ')+(i+1)+' · '+describe(model,key,r))));
+            (key==='V16'?'Evidencia '+(i+1)+' · ':'')+describe(model,key,r))));
           stage.append(roster);
         }
         chartPages.replaceChildren();
