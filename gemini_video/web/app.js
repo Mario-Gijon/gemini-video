@@ -362,43 +362,13 @@ function renderReport(section, root, state, kind) {
     overview.append(prose);
     if (data.metadata?.coverage) overview.append(el('p', 'chart-note', 'Cobertura indicada · ' + data.metadata.coverage));
     if (data.limitations?.length) overview.append(el('p', 'limitations', data.limitations.join(' · ')));
-    if (section.clip_structure_recovery) {
-      const note = section.clip_structure_recovery;
-      const labels = {
-        jersey_decimal:'Dorsales decimales normalizados',
-        invalid_optional:'Campos opcionales inválidos omitidos',
-        invalid_record:'Registros inválidos omitidos',
-        invalid_collection:'Bloques inválidos no disponibles',
-        missing_reference:'Referencias no disponibles omitidas',
-        invalid_markdown:'Narrativas inválidas omitidas',
-        invalid_suggestions:'Sugerencias inválidas omitidas',
-        dangling_optional_reference:'Referencias opcionales sin destino omitidas',
-        invalid_limitations:'Limitaciones inválidas omitidas'
-      };
-      overview.append(el('p', 'chart-note', 'Recuperación estructural · Respuesta del proveedor: ' + note.provider_finish));
-      const detail = el('details');
-      detail.append(el('summary', '', 'Detalle de recuperación'));
-      for (const [key, count] of Object.entries(note.counts))
-        detail.append(el('p', 'chart-note', (labels[key] || 'Omisión') + ' · ' + count));
-      overview.append(detail);
-    }
-    if (section.clip_recovery) {
-      const recovery = el('details');
-      recovery.append(el('summary', '', 'Recuperación parcial'));
-      for (const note of section.clip_recovery_omissions || []) {
-        recovery.append(el('p', 'chart-note', note.collection + ' · ' + note.id + ' · ' + note.field + ' omitido por referencia no disponible.'));
-      }
-      recovery.append(el('p', 'chart-note', 'La respuesta original conserva el contenido recibido.'));
-      overview.append(recovery);
-    }
     if (data.custom_answer_markdown) {
       const answer = reportCard('Respuesta al foco');
       const content = el('div', 'report-prose'); renderMarkdown(data.custom_answer_markdown, content);
       answer.append(content); panel.append(answer);
     }
     panel.prepend(overview);
-    const raw = el('details'); raw.append(el('summary', '', 'Respuesta original'), el('pre', 'report-prose', section.source_text));
-    overview.append(raw); root.append(panel); return;
+    root.append(panel); return;
   }
   const teams = new Map((section.teams || []).map(x => [x.id, x]));
   const players = new Map((section.players || []).map(x => [x.id, x]));
@@ -936,11 +906,17 @@ function clipSeek(seconds, autoplay = false) {
       !Number.isFinite(seconds) || seconds < 0 || seconds >= player.state.duration) return false;
   return player.seek(seconds, autoplay);
 }
+async function clipGoToVideo(seconds) {
+  if (!await clipSeek(seconds)) return false;
+  const stage = document.querySelector('.clip-stage'), scroll = stage?.closest('.workspace');
+  if (stage && scroll) scroll.scrollTo({top:scroll.scrollTop + stage.getBoundingClientRect().top - scroll.getBoundingClientRect().top, behavior:'auto'});
+  return true;
+}
 function mountClips() {
   disposeClipPlayer();
   const state = reportState.clips ||= {
     context:'', prompt:'', dto:null, message:'', pending:false, verified:false,
-    duration:null, configOpen:true, extraOpen:false, attempts:[]
+    duration:null, configOpen:false, extraOpen:false, attempts:[]
   };
   const root = byId('report-view');
   root.classList.remove('half-workspace', 'has-report');
@@ -983,7 +959,7 @@ function mountClips() {
   const footer = el('div', 'clip-footer');
   page.append(setup, saved, body, footer); root.append(page);
   let selection = null, previewUrl = null, failed = false, disposed = false, lastVerified = false, lastAssociation = '';
-  let refreshPending = false, busyMedia = false;
+  let refreshPending = false, busyMedia = false, frame = null;
   const safeTime = () => Number.isFinite(video.currentTime) ? video.currentTime : 0;
   function showClock() {
     const duration = Number.isFinite(video.duration) ? video.duration : (state.duration || 0);
@@ -1095,6 +1071,15 @@ function mountClips() {
     } catch (_) { playerStatus.textContent = 'Pantalla completa no disponible en este entorno.'; }
   });
   for (const event of ['timeupdate','durationchange','play','pause','ended','loadedmetadata']) video.addEventListener(event, showClock);
+  function tick() {
+    frame = null;
+    if (disposed || video.paused || video.ended) return;
+    showClock(); frame = requestAnimationFrame(tick);
+  }
+  video.addEventListener('play', () => { if (frame === null) frame = requestAnimationFrame(tick); });
+  for (const event of ['pause','ended']) video.addEventListener(event, () => {
+    if (frame !== null) cancelAnimationFrame(frame); frame = null;
+  });
   video.addEventListener('error', () => {
     if (!previewUrl || disposed) return;
     failed = true; controls.hidden = true; fallback.hidden = false;
@@ -1108,10 +1093,10 @@ function mountClips() {
     } catch (_) { playerStatus.textContent = 'No se pudo iniciar FFplay.'; }
   });
   clipMount = {state, seek, time: safeTime, dispose() {
-    disposed = true; clearInterval(timer); state.clipVisuals?.dispose(); state.clipVisuals = null; unload(); page.remove();
+    disposed = true; clearInterval(timer); if (frame !== null) cancelAnimationFrame(frame);
+    state.clipVisuals?.dispose(); state.clipVisuals = null; unload(); page.remove();
   }};
   page.addEventListener('clip-refresh', refreshMedia);
-  page.addEventListener('clip-chart-change', () => requestAnimationFrame(() => state.exportSync?.()));
   drawClipSetup(state, setup); drawClipSaved(state, saved); drawClipResults(state, body); drawClipFooter(state, footer);
   const timer = setInterval(() => { refreshMedia(); syncClipSetup(state); }, 800);
   clipViewChain.then(refreshMedia);
@@ -1275,7 +1260,7 @@ function drawClipSaved(state, root) {
         const provenance = result.document?.current?.result?.provenance;
         const meta = provenance?.metadata;
         state.provenance = meta ? ['Archivo abierto', provenance.source_basename, meta.project, meta.options?.model, meta.finish_reason].filter(Boolean).join(' · ') : 'Informe local importado';
-        state.metrics = meta ? JSON.stringify({usage:meta.usage, seconds:meta.seconds, cost_estimate:meta.cost_estimate}, null, 2) : '';
+        state.metrics = meta ? clipMetricText(meta) : '';
         state.configOpen = false; state.extraOpen = false; state.message = 'Informe abierto.';
         refreshClipsPanels(state);
       } catch (_) { status.textContent = 'No se pudo abrir el informe.'; }
@@ -1284,13 +1269,6 @@ function drawClipSaved(state, root) {
     actions.append(button);
   }
   details.append(actions, status);
-  if (state.loadedAttempts?.length) {
-    const history = el('details'); history.append(el('summary', '', 'Intentos del archivo'));
-    for (const [index, attempt] of state.loadedAttempts.entries()) {
-      const row = el('details'); row.append(el('summary', '', 'Intento ' + (index + 1)), el('pre', 'report-prose', JSON.stringify(attempt, null, 2))); history.append(row);
-    }
-    details.append(history);
-  }
   root.append(details);
 }
 
@@ -1302,39 +1280,35 @@ function drawClipResults(state, root) {
   if (!state.dto?.report?.sections?.length) return;
   const section = state.dto.report.sections[0];
   const heading = el('h2', 'clip-results-title', 'Resultado'); root.append(heading);
-  if (state.provenance) root.append(el('p', 'chart-note', state.provenance));
+
   if (section.advanced_clip) {
     renderReport(section, root, state, 'clip');
   } else {
     const card = reportCard('Lectura del clip', section.partial ? 'PARCIAL' : 'INFORME');
     if (section.partial) card.append(el('p', 'partial-banner', 'Respuesta parcial · La evidencia puede estar incompleta.'));
     const prose = el('div', 'report-prose');
-    if (section.narrative?.length) for (const item of section.narrative) prose.append(el('p', '', item.text));
-    else if (section.source_text) renderMarkdown(section.source_text, prose);
+    const structured = value => /^\s*(?:\{|\[\s*(?:\{|["\d-]|true\b|false\b|null\b))/.test(value || '');
+    if (section.narrative?.length) {
+      for (const item of section.narrative) if (!structured(item.text)) prose.append(el('p', '', item.text));
+    } else if (section.source_text && !structured(section.source_text)) renderMarkdown(section.source_text, prose);
+    if (!prose.childNodes.length) prose.textContent = 'Sin lectura disponible. El contenido original se conserva al guardar.';
     card.append(prose);
     if (section.limitations?.length) card.append(el('p', 'limitations', section.limitations.join(' · ')));
-    const raw = el('details'); raw.append(el('summary', '', 'Respuesta original'), el('pre', 'report-prose', section.source_text || '')); card.append(raw);
     root.append(card);
   }
-  if (state.filename && state.association !== 'mismatch') {
-    const label = el('label', 'media-verify clip-verify'); const check = el('input'); check.type = 'checkbox'; check.checked = !!state.verified;
-    label.append(check, document.createTextNode(state.verified
-      ? ' Vídeo verificado por contenido · SHA-256' + (state.associationBasis === 'user_confirmed' ? ' · Confirmado por el usuario' : '')
-      : ' He comprobado que este vídeo corresponde al informe'));
-    check.addEventListener('change', async () => {
-      const wanted = check.checked;
+  if (state.filename && state.association === 'mismatch') {
+    root.append(el('p', 'partial-banner', 'El vídeo no coincide con el informe. Selecciona el vídeo correspondiente.'));
+  } else if (state.filename && !state.verified) {
+    const confirm = el('button', 'secondary', 'Confirmar asociación del vídeo');
+    confirm.addEventListener('click', async () => {
+      confirm.disabled = true;
       try {
-        const ok = await api().verify_media('clip', wanted, state.selection);
-        state.verified = !!ok && wanted; check.checked = state.verified;
-        if (state.verified) state.resultSelection = state.selection;
-        drawClipResults(state, root);
-      } catch (_) { check.checked = false; state.verified = false; }
+        if (await api().verify_media('clip', true, state.selection)) {
+          state.verified = true; state.resultSelection = state.selection; drawClipResults(state, root);
+        }
+      } finally { confirm.disabled = false; }
     });
-    root.append(label);
-  } else if (state.filename) {
-    root.append(el('p', 'chart-note', state.verified
-      ? 'Vídeo verificado por contenido' + (state.associationBasis === 'user_confirmed' ? ' · Asociación confirmada por el usuario' : ' · SHA-256')
-      : 'Este vídeo no coincide con el original del informe. Selecciona el vídeo correspondiente.'));
+    root.append(el('p', 'chart-note', 'Confirma que el vídeo corresponde al informe antes de navegar a evidencias.'), confirm);
   }
   const advanced = section.advanced_clip;
   if (advanced) {
@@ -1349,180 +1323,172 @@ function drawClipResults(state, root) {
       verified: () => !!state.verified && !!state.selection,
       canSeek: t => !!state.verified && !!state.selection &&
         Number.isFinite(t) && t >= 0 && t < state.duration && !state.sourceChanged,
-      seek: t => clipSeek(t)
+      seek: t => clipGoToVideo(t),
+      evidence: id => {
+        let row = [...root.querySelectorAll('[data-evidence]')].find(n => n.dataset.evidence === id);
+        if (!row) {
+          const search = root.querySelector('.clip-evidence-search');
+          if (search) { search.value = ''; search.dispatchEvent(new Event('input')); }
+          row = [...root.querySelectorAll('[data-evidence]')].find(n => n.dataset.evidence === id);
+        }
+        if (!row) return;
+        const panel = row.closest('.clip-evidence-panel'); if (panel) panel.open = true;
+        const scroll = root.closest('.workspace');
+        if (scroll) scroll.scrollTo({top:scroll.scrollTop + row.getBoundingClientRect().top - scroll.getBoundingClientRect().top, behavior:'auto'});
+        row.focus({preventScroll:true});
+      }
     });
   }
   const evidence = advanced?.evidence || [];
+  const events = advanced?.events || section.events || [];
+  const evidencePanel = el('details', 'clip-evidence-panel');
+  evidencePanel.append(el('summary', '', 'Evidencias y cronología'));
   if (evidence.length) {
     const card = reportCard('Buscar evidencias', 'SEGUNDOS DEL ARCHIVO');
     const search = el('input', 'clip-evidence-search');
-    search.type = 'search'; search.placeholder = 'Buscar por observación o identificador';
+    search.type = 'search'; search.placeholder = 'Buscar por observación o evento';
     search.setAttribute('aria-label', 'Buscar evidencias');
     const list = el('div', 'clip-evidence-list');
     const update = () => {
       list.replaceChildren();
       const query = search.value.trim().toLocaleLowerCase();
-      const matches = evidence.filter(item => [item.id, item.observation].join(' ').toLocaleLowerCase().includes(query));
+      const eventNames = new Map((advanced.event_types || []).map(x => [x.id,x.label]));
+      const eventRows = new Map((advanced.events || []).map(x => [x.id,x]));
+      const matches = evidence.filter(item => [item.observation, ...(item.event_ids || []).map(id => eventNames.get(eventRows.get(id)?.type_id))].join(' ').toLocaleLowerCase().includes(query));
       for (const item of matches) {
         const row = el('div', 'clip-event');
-        const jump = el('button', 'secondary clip-jump', stamp(item.start_s));
+        row.dataset.evidence = item.id; row.tabIndex = -1;
+        const jump = el('button', 'secondary clip-jump', 'Vídeo · ' + stamp(item.start_s));
         jump.disabled = !state.verified || state.sourceChanged || item.start_s >= state.duration;
         jump.title = 'Ir a esta evidencia';
-        jump.addEventListener('click', () => clipSeek(item.start_s));
+        jump.addEventListener('click', () => clipGoToVideo(item.start_s));
         const text = el('div', 'clip-event-text');
-        text.append(el('strong', '', item.id), el('p', '', item.observation || ''));
+        const labels = (item.event_ids || []).map(id => eventNames.get(eventRows.get(id)?.type_id)).filter(Boolean);
+        text.append(el('strong', '', labels.join(' · ') || 'Evidencia'), el('p', '', item.observation || ''));
         row.append(jump, text); list.append(row);
       }
       if (!matches.length) list.append(el('p', 'chart-note', 'No hay evidencias que coincidan.'));
     };
     search.addEventListener('input', update); update();
-    card.append(search, list); root.append(card);
+    card.append(search, list); evidencePanel.append(card);
   }
-  const events = advanced?.events || section.events || [];
   if (events.length) {
     const timeline = reportCard('Línea de tiempo', 'SEGUNDOS DEL ARCHIVO');
     const types = new Map((advanced?.event_types || []).map(x => [x.id, x.label]));
     const list = el('div', 'clip-timeline');
+    const updateTimeline = () => {
+    list.replaceChildren();
     for (const event of [...events].sort((a,b) => a.time_s-b.time_s)) {
       const row = el('div', 'clip-event');
-      const jump = el('button', 'secondary clip-jump', stamp(event.time_s));
+      const jump = el('button', 'secondary clip-jump', 'Vídeo · ' + stamp(event.time_s));
       jump.title = 'Ir a este momento del vídeo'; jump.disabled = !state.verified || event.time_s >= state.duration;
-      jump.addEventListener('click', () => clipSeek(event.time_s));
+      jump.addEventListener('click', () => clipGoToVideo(event.time_s));
       const text = el('div', 'clip-event-text');
       text.append(el('strong', '', event.type || types.get(event.type_id) || 'Evento'));
       if (event.description) text.append(el('p', '', event.description));
       row.append(jump, text);
       list.append(row);
     }
-    timeline.append(list); root.append(timeline);
+    if (!list.childElementCount) list.append(el('p', 'chart-note', 'No hay eventos que coincidan.'));
+    };
+    updateTimeline();
+    timeline.append(list); evidencePanel.append(timeline);
   }
-  const structured = el('details', 'clip-structured'); structured.append(el('summary', '', 'Datos estructurados del informe'),
-    el('pre', 'report-prose', JSON.stringify(advanced || section, null, 2))); root.append(structured);
+  if (evidence.length || events.length) root.append(evidencePanel);
+}
+
+function clipMetricText(meta) {
+  const usage=meta.usage || {}, seconds=meta.seconds || {}, cost=meta.cost_estimate || {};
+  const labels=[['prompt_token_count','Entrada'],['cached_content_token_count','Caché'],
+    ['candidates_token_count','Salida'],['thoughts_token_count','Pensamiento'],['total_token_count','Total']];
+  const lines=labels.map(([key,label])=>label+' · '+(Number.isFinite(usage[key])?usage[key].toLocaleString('es')+' tokens':'Sin dato'));
+  for(const [key,label] of [['total','Tiempo total'],['upload','Subida'],['processing','Procesamiento'],['generation','Generación']])
+    lines.push(label+' · '+(Number.isFinite(seconds[key])?seconds[key].toFixed(2)+' s':'Sin dato'));
+  lines.push('Estimación · '+(cost.estimated_usd!=null?cost.estimated_usd+' USD ('+({complete:'completa',partial:'parcial'}[cost.status]||'disponibilidad limitada')+')':'No disponible'));
+  lines.push('Cargo real · Desconocido');
+  return lines.join('\n');
 }
 
 function drawClipFooter(state, root) {
   root.replaceChildren();
-  if (!state.dto && !state.attempts?.length) return;
-  if (state.metrics) {
-    const metrics = el('details', 'clip-metrics'); metrics.append(el('summary', '', 'Uso, coste y tiempos'), el('pre', 'report-prose', state.metrics)); root.append(metrics);
+  if(!state.dto && !state.attempts?.length)return;
+  if(state.metrics) {
+    const metrics=el('details','clip-metrics');metrics.append(el('summary','','Uso, coste y tiempo'),el('p','report-prose',state.metrics));root.append(metrics);
   }
-  if (state.documentId) {
-    const save = el('button', 'secondary', 'Guardar informe e intentos…');
-    const status = el('span', 'report-status'); status.setAttribute('role','status');
-    save.addEventListener('click', async () => {
-      save.disabled = true;
-      try {
-        const indexes = (state.attempts || []).map(a => a.documentIndex).filter(Number.isInteger);
-        const result = await api().save_document('clip', state.documentId, indexes, state.lineageId || null);
-        status.textContent = result.saved ? 'Informe guardado.' : result.cancelled ? 'Guardado cancelado.' : result.error;
-      } catch (_) { status.textContent = 'No se pudo guardar.'; }
-      finally { save.disabled = false; }
-    });
-    root.append(save, status);
-    drawClipExport(state, root);
-  }
+  if(!state.documentId)return;
+  const save=el('button','primary','Guardar informe…');
+  const status=el('p','report-status');status.setAttribute('role','status');
+  save.addEventListener('click',()=>drawClipSaveDialog(state,status));
+  root.append(save,status);
 }
 
-function drawClipExport(state, root) {
-  const section = state.dto?.report?.sections?.[0];
-  if (!section) return;
-  const available = state.clipVisuals?.available || [];
-  const extra = !!section.advanced_clip?.custom_answer_markdown;
-  if (state.exportDocumentId !== state.documentId) {
-    state.exportDocumentId = state.documentId; state.exportChoices = [];
-    state.exportPdfKeys = [];
+function drawClipSaveDialog(state, outsideStatus) {
+  if(document.querySelector('.clip-save-dialog'))return;
+  const dialog=el('dialog','clip-save-dialog'), title=el('h2','','Guardar informe');
+  const content=el('div','clip-save-content'), formats=el('div','clip-save-formats');
+  const section=state.dto.report.sections[0], available=state.clipVisuals?.available || [];
+  const selected=new Set(['json','report','pdf','charts_svg']), views=new Set(available.map(v=>v.id));
+  const status=el('p','report-status');status.setAttribute('role','status');
+  const run=el('button','primary','Elegir destino…'), cancel=el('button','secondary','Cancelar');
+  const progress=el('progress');progress.hidden=true;progress.max=1;
+  let busy=false;
+  const component=(parent,label,checked,change,disabled=false)=>{
+    const row=el('label','clip-export-check'), input=el('input');input.type='checkbox';input.checked=checked;input.disabled=disabled;
+    input.addEventListener('change',()=>{change(input.checked);sync();});row.append(input,document.createTextNode(label));parent.append(row);return input;
+  };
+  const names=[['json','Documento nativo reabrible · datos e intentos'],['report','Informe Markdown'],
+    ['pdf','PDF con vistas seleccionadas'],['extra','Respuesta al foco Markdown'],
+    ['charts_svg','Imágenes SVG de las vistas'],['charts_png','Imágenes PNG de las vistas'],
+    ['original','Vídeo original completo']];
+  for(const [id,label] of names) {
+    const disabled=(id==='extra'&&!section.advanced_clip?.custom_answer_markdown)||
+      (['charts_svg','charts_png'].includes(id)&&!available.length)||(id==='original'&&!state.verified);
+    if(disabled)selected.delete(id);
+    component(formats,label,selected.has(id),on=>on?selected.add(id):selected.delete(id),disabled);
   }
-  const details = el('details', 'clip-export');
-  details.append(el('summary', '', 'Exportar informe y gráficos'));
-  details.open = !!state.exportOpen;
-  details.addEventListener('toggle', () => { if (details.isConnected) state.exportOpen = details.open; });
-  details.append(el('p', 'chart-note', 'Selecciona los archivos. Varias salidas se guardan en un ZIP local.'));
-  const formats = el('div', 'clip-export-formats');
-  const names = [['pdf','PDF con gráficos'],['report','Informe Markdown'],['extra','Respuesta al foco Markdown'],
-    ['png','Gráfico visible PNG'],['svg','Gráfico visible SVG'],['original','Vídeo original intacto'],['json','JSON técnico']];
-  const choice = new Set(state.exportChoices || []);
-  function check(parent, label, checked, onChange, disabled = false) {
-    const wrap = el('label', 'clip-export-check'), input = el('input'); input.type = 'checkbox';
-    input.checked = checked; input.disabled = disabled;
-    input.addEventListener('change', () => onChange(input.checked)); wrap.append(input, document.createTextNode(label)); parent.append(wrap);
-    return input;
-  }
-  const graphLabel = el('p', 'chart-note');
-  const pdfBox = el('details', 'clip-export-sub'); pdfBox.append(el('summary', '', 'Gráficos incluidos en el PDF'));
-  const pdfList = el('div', 'clip-export-formats'); pdfBox.append(pdfList);
-  const pdfKeys = new Set(state.exportPdfKeys || []);
-  const pdfInputs = new Map();
-  for (const chart of available) {
-    pdfInputs.set(chart.id, check(pdfList, chart.id + ' · ' + chart.name, pdfKeys.has(chart.id), on => {
-      if (on) pdfKeys.add(chart.id); else pdfKeys.delete(chart.id);
-      state.exportPdfKeys = [...pdfKeys]; sync();
-    }));
-  }
-  const run = el('button', 'primary', 'Guardar selección…'), cancel = el('button', 'secondary', 'Cancelar exportación');
-  const status = el('p', 'report-status'); status.setAttribute('role','status');
-  const progress = el('progress'); progress.max = 1; progress.hidden = true;
-  let busy = false, polling = false;
-  for (const [id,label] of names) {
-    const disabled = (id === 'extra' && !extra) || (['png','svg'].includes(id) && !available.length);
-    check(formats, label, choice.has(id), on => {
-      if (on) choice.add(id); else choice.delete(id);
-      state.exportChoices = [...choice];
-      if (id === 'pdf' && on && !pdfKeys.size) {
-        const key = state.clipVisuals?.snapshot()?.id || available[0]?.id;
-        if (key) { pdfKeys.add(key); pdfInputs.get(key).checked = true; state.exportPdfKeys = [...pdfKeys]; }
-      }
-      sync();
-    }, disabled);
-  }
+  const viewPanel=el('details','clip-save-views');viewPanel.append(el('summary','','Visualizaciones · '+available.length+' disponibles'));
+  const all=el('button','secondary','Seleccionar todas'), viewList=el('div','clip-save-formats'), inputs=new Map();
+  all.addEventListener('click',()=>{for(const [id,input] of inputs){views.add(id);input.checked=true;}sync();});
+  for(const v of available)inputs.set(v.id,component(viewList,v.name,true,on=>on?views.add(v.id):views.delete(v.id)));
+  const missing=Object.entries(ClipVisuals.names).filter(([id])=>!available.some(v=>v.id===id)).map(([id,name])=>
+    name+(id==='V04'&&section.advanced_clip?.coordinate_system?.scale==='unknown'?' · escala desconocida':' · evidencia insuficiente'));
+  if(missing.length)viewList.append(el('p','chart-note','No disponibles · '+missing.join(' / ')));
+  viewPanel.append(all,viewList);
+  content.append(title,el('p','chart-note','Una salida única se guarda directamente. Varias salidas o imágenes por lotes se reúnen en un ZIP.'),
+    formats,viewPanel,el('p','chart-note','Las imágenes y el PDF son instantáneas sin interpolación. El documento nativo conserva los datos completos. El lote incluye un índice técnico con filtros, selección y ausencias.'),status,progress);
+  const actions=el('div','clip-save-actions');actions.append(cancel,run);content.append(actions);dialog.append(content);
   function sync() {
-    const chart = state.clipVisuals?.snapshot();
-    graphLabel.textContent = chart ? 'Gráfico visible · ' + chart.note : 'No hay un gráfico visible con estos filtros.';
-    pdfBox.hidden = !choice.has('pdf') || !available.length;
-    run.disabled = busy || !choice.size || ((choice.has('png') || choice.has('svg')) && !chart)
-      || (choice.has('pdf') && available.length > 0 && !pdfKeys.size)
-      || (choice.has('original') && !state.verified);
-    cancel.disabled = !busy; progress.hidden = !busy;
+    const needsViews=selected.has('charts_svg')||selected.has('charts_png')||selected.has('pdf')&&available.length;
+    run.disabled=busy||!selected.size||!!needsViews&&!views.size;
   }
-  state.exportSync = sync;
-  function chartFor(id) {
-    const currentChart = state.clipVisuals?.snapshot();
-    if (currentChart?.id === id) return currentChart;
-    const host = el('div');
-    const data = section.advanced_clip;
-    const flags = state.dto.clip_visualizations?.[section.id];
-    const saved = {key:id, filter:{...(state.tacticsView?.filter || {})}, selected:''};
-    const visual = ClipVisuals.render(host, data, flags, {duration:section.duration_s ?? data?.metadata?.duration_s,
-      saved, currentTime:() => clipMount?.time() || 0});
-    const snapshot = visual?.snapshot(); visual?.dispose(); return snapshot;
-  }
-  async function poll() {
-    if (polling) return;
-    polling = true;
-    try {
-      do {
-        const data = await api().clip_export_state();
-        busy = !!data.busy; status.textContent = data.status || '';
-        if (Number.isFinite(data.progress)) progress.value = data.progress; else progress.removeAttribute('value');
-        sync();
-        if (busy) await new Promise(resolve => setTimeout(resolve, 500));
-      } while (busy && details.isConnected);
-    } catch (_) { busy = false; status.textContent = 'No se pudo consultar la exportación.'; sync(); }
-    finally { polling = false; }
-  }
-  run.addEventListener('click', async () => {
-    busy = true; sync();
-    try {
-      const chart = state.clipVisuals?.snapshot() || null;
-      const pdfCharts = choice.has('pdf') ? [...pdfKeys].map(chartFor) : [];
-      if (pdfCharts.some(c => !c)) throw Error('Algún gráfico no tiene datos con los filtros actuales.');
-      const result = await api().export_clip(state.documentId, [...choice], chart, pdfCharts, state.selection);
-      if (result.error || result.cancelled) { busy = false; status.textContent = result.error || 'Guardado cancelado.'; sync(); }
-      else if (result.started) { status.textContent = 'Preparando exportación…'; await poll(); }
-      else throw Error();
-    } catch (error) { busy = false; status.textContent = error.message || 'No se pudo exportar.'; sync(); }
+  function close() {if(!busy){dialog.close();dialog.remove();}}
+  cancel.addEventListener('click',async()=>{
+    if(busy){await api().cancel_clip_export();status.textContent='Cancelando…';}
+    else close();
   });
-  cancel.addEventListener('click', async () => { await api().cancel_clip_export(); });
-  details.append(formats, graphLabel, pdfBox, run, cancel, progress, status);
-  root.append(details); sync();
-  api().clip_export_state().then(data => { if (data.busy && details.isConnected) poll(); }).catch(() => {});
+  dialog.addEventListener('cancel',e=>{e.preventDefault();if(!busy)close();});
+  run.addEventListener('click',async()=>{
+    busy=true;sync();progress.hidden=false;progress.removeAttribute('value');
+    try {
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+      const needs=selected.has('pdf')||selected.has('charts_svg')||selected.has('charts_png');
+      const charts=needs&&available.length?state.clipVisuals.snapshots([...views]):[];
+      const indexes=(state.attempts||[]).map(a=>a.documentIndex).filter(Number.isInteger);
+      const view=state.clipVisuals?.viewState()||null;
+      const result=await api().export_clip(state.documentId,[...selected],null,charts,state.selection,indexes,state.lineageId||null,view);
+      if(result.cancelled){status.textContent='Guardado cancelado.';return;}
+      if(result.error)throw Error(result.error);
+      if(!result.started)throw Error('No se pudo iniciar el guardado.');
+      let job;
+      do {
+        job=await api().clip_export_state();status.textContent=job.status||'Preparando…';
+        if(Number.isFinite(job.progress))progress.value=job.progress;
+        if(job.busy)await new Promise(resolve=>setTimeout(resolve,400));
+      } while(job.busy);
+      outsideStatus.textContent=status.textContent;
+      if(job.progress===1){busy=false;close();return;}
+    } catch(e){status.textContent=e.message||'No se pudo guardar.';}
+    finally {busy=false;progress.hidden=true;sync();}
+  });
+  document.body.append(dialog);sync();dialog.showModal();
 }

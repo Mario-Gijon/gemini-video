@@ -76,7 +76,6 @@
   .tac-head,.tac-chart-head { gap:8px; }
   .tac-chart-head { flex-wrap:wrap; }
   .tac-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .tac-svg text { font-size:17px; }
   .tac-group,.tac-tab { padding:7px 9px; }
 }
 @container (min-width:1000px) {
@@ -95,10 +94,65 @@
 .tac-metric-label { font-weight:650; color:#c5b2e8; }
 .tac-metric { display:inline-flex; align-items:center; gap:7px; }
 .tac-metric b { font-size:21px; line-height:1; font-variant-numeric:tabular-nums; }
-.tac-filter-panel > summary { display:none; }
-@media (max-width:560px) {
-  .tac-filter-panel > summary { display:list-item; color:#d5c6ef; font-size:12px; font-weight:650;
-    cursor:pointer; padding:8px 10px; border:1px solid #493c5c; border-radius:9px; background:#282237; }
-  .tac-filter-panel[open] > summary { margin-bottom:8px; }
-}
+.tac-filter-panel > summary { display:list-item; color:#d5c6ef; font-size:12px; font-weight:650;
+  cursor:pointer; padding:8px 10px; border:1px solid #493c5c; border-radius:9px; background:#282237; }
+.tac-filter-panel[open] > summary { margin-bottom:8px; }
 .tac-group-legend .tac-swatch { border:2px dashed; }
+
+/* Keep the workspace anchored while the chart changes its contents. */
+.workspace:has(.clip-workspace), .tac-workspace, .tac-dialog { overflow-anchor:none; }
+.tac-transport { display:grid; gap:7px; padding:12px; border:1px solid var(--tac-line);
+  border-radius:12px; background:#211c30; min-width:0; }
+.tac-transport-actions { display:flex; flex-wrap:wrap; align-items:center; gap:7px; }
+.tac-transport .tac-slider { width:100%; min-width:0; margin:4px 0 0; padding:0; accent-color:#b99aff; }
+.tac-ticks { position:relative; height:7px; margin:0 8px; overflow:hidden; }
+.tac-ticks i { position:absolute; width:2px; height:7px; background:#b99aff; }
+.tac-ticks .tac-event-tick { height:4px; background:#55d9c0; }
+.tac-transport-clock { font-variant-numeric:tabular-nums; color:#e4d8ff; font-size:12px; }
+.tac-comparison { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr)); gap:12px; padding:14px; }
+.tac-comparison-part { background:#292338; border:1px solid #66548a; padding:14px; border-radius:10px; min-width:0; }
+.tac-comparison-part + .tac-comparison-part { border-color:#795b82; background:#30243b; }
+.tac-comparison-part strong { color:#d5b9ff; font-size:12px; }
+.tac-comparison-part p,.tac-relation { white-space:pre-wrap; overflow-wrap:anywhere; color:#f2ecff; line-height:1.55; }
+.tac-technical { margin-top:10px; color:var(--tac-muted); font-size:12px; }
+.tac-technical summary,.clip-list-filters summary { cursor:pointer; }
+.tac-technical pre { max-height:24rem; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+.tac-record { text-align:left; }
+.clip-list-filters { margin:12px 0; }
+.clip-list-filters .clip-filters { margin-top:10px; }
+
+.tac-range-filter { display:grid; gap:7px; grid-column:1/-1; color:#d5c7ee; font-size:12px; }
+.tac-range-track { position:relative; height:26px; border-radius:12px; background:#393049; }
+.tac-range-track input[type=range] { position:absolute; inset:0; width:100%; height:26px; padding:0;
+  margin:0; background:transparent; border:0; appearance:none; pointer-events:none; }
+.tac-range-track input::-webkit-slider-thumb { appearance:none; width:17px; height:23px; border-radius:6px; background:#b99aff; pointer-events:auto; cursor:ew-resize; }
+.tac-range-track input::-moz-range-thumb { width:17px; height:23px; border:0; border-radius:6px; background:#b99aff; pointer-events:auto; }
+.tac-range-track input:focus-visible { outline:2px solid #d5bdff; }
+.tac-ticks { height:19px; margin:0 8px; overflow:visible; }
+.tac-workspace .tac-tick-button { position:absolute; top:0; width:7px; height:9px; min-width:0;
+  padding:0; border:0; border-radius:2px; background:#b99aff; transform:translateX(-50%); }
+.tac-workspace .tac-tick-button.tac-event-tick { top:10px; height:7px; background:#55d9c0; }
+.tac-tick-button:focus-visible { z-index:2; }
+.tac-motion-options,.tac-transport-actions { display:flex; flex-wrap:wrap; gap:7px 12px; align-items:center; }
+.tac-check { padding:3px 0; }
+.clip-save-dialog { width:min(580px,calc(100vw - 24px)); max-height:calc(100vh - 24px); overflow:auto;
+  border:1px solid #514364; border-radius:16px; background:#211c30; color:#f2ecff; padding:20px; }
+.clip-save-dialog::backdrop { background:#0b0815cb; }
+.clip-save-content,.clip-save-formats { display:grid; gap:10px; min-width:0; }
+.clip-save-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
+.clip-save-views summary,.clip-evidence-panel summary { cursor:pointer; padding:8px 0; }
+.clip-save-views[open] { display:grid; gap:8px; }
+.clip-evidence-panel { margin:16px 0; }
+.clip-workspace .report-prose,.tac-workspace p { overflow-wrap:anywhere; white-space:pre-wrap; }
+.tac-sequence { list-style:none; margin:0; padding:12px; display:grid; gap:7px; }
+.tac-sequence-row { display:grid; gap:4px; width:100%; min-width:0; text-align:left; padding:11px 13px;
+  background:#292338; color:#f2ecff; border:1px solid #443952; border-radius:9px; overflow-wrap:anywhere; }
+.tac-sequence-row span { color:#bdb2ce; font-size:12px; }
+.tac-sequence-row[aria-pressed=true] { border-color:#bc9aff; background:#483461; }
+.tac-roster { display:flex; flex-wrap:wrap; gap:7px 12px; padding:10px 13px; border-top:1px solid #443952;
+  color:#e4dcef; font-size:12px; overflow-wrap:anywhere; }
+.tac-roster span { min-width:0; max-width:100%; }
+
+/* Keep the playback controls immediately below a compact pitch; expanded mode can use more height. */
+.tac-pitch > .tac-svg { max-height:min(52vh, 500px); margin-inline:auto; }
+.tac-expanded .tac-pitch > .tac-svg { max-height:65vh; }

@@ -590,9 +590,10 @@ class Bridge:
     def cancel_clip_export(self):
         return self._clip_export.cancel()
 
-    def export_clip(self, document_id, choices, current_chart, pdf_charts, selection=None):
+    def export_clip(self, document_id, choices, current_chart, pdf_charts, selection=None,
+                    indexes=None, lineage_id=None, view_state=None):
         """Export a backend-owned report through a native save dialog."""
-        from .clip_export import FORMATS, validate_charts, report_texts
+        from .clip_export import FORMATS, validate_charts, validate_view_state, report_texts
         if not self._begin_dialog(): return {'error': 'No se puede exportar ahora.'}
         try:
             with self._lock:
@@ -603,13 +604,28 @@ class Bridge:
                         or len(set(choices)) != len(choices)):
                     raise ValueError()
                 document = entry[1]
+                records = self._document_attempts.get('clip', [])
+                if indexes is None: indexes = []
+                if (not isinstance(indexes, list) or len(indexes) > 100 or
+                    any(type(i) is not int or not 0 <= i < len(records) for i in indexes) or
+                    len(set(indexes)) != len(indexes)): raise ValueError()
+                previous = document['attempts']
+                if lineage_id and lineage_id != document_id:
+                    lineage = self._documents.get(lineage_id)
+                    if not lineage or lineage[0] != 'clip': raise ValueError()
+                    previous = lineage[1]['attempts']
+                document = dict(document, attempts=previous + [records[i][0] for i in indexes])
                 section = document['current']['report']['sections'][0]
+                view_state = validate_view_state(view_state, section.get('advanced_clip') or {})
                 dto = semantic_dto(document['current']['report'])
                 available = {k for k,v in dto.get('clip_visualizations', {}).get(section['id'], {}).items() if v}
+                if 'V03' in available and section['advanced_clip'].get('passes'):
+                    available.add('V08')  # The pass sequence also works without event locations.
                 charts = validate_charts([current_chart] if current_chart else [], available)
-                pdf_charts = validate_charts(pdf_charts, available)
+                pdf_charts = validate_charts(pdf_charts, available, snapshots=True)
                 if ('png' in choices or 'svg' in choices) and not charts: raise ValueError()
                 if 'pdf' in choices and available and not pdf_charts: raise ValueError()
+                if {'charts_png', 'charts_svg'} & set(choices) and not pdf_charts: raise ValueError()
                 report, extra = report_texts(section)
                 if 'extra' in choices and not extra: raise ValueError()
                 duration = self._media.state()['duration']
@@ -619,7 +635,7 @@ class Bridge:
                         return {'error': 'Verifica el vídeo correspondiente al informe.'}
                     source = {'fd': self._media.fd, 'identity': dict(self._clip_source),
                               'suffix': {'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/x-m4v': '.m4v'}[self._media.mime_type]}
-                credentials = [self._document_credentials.get(document_id)]
+                credentials = [self._document_credentials.get(document_id)] + [records[i][1] for i in indexes]
                 if self._selected: credentials.append(self._credential(self._selected))
                 class Credentials:
                     def redact(self, text):
@@ -628,7 +644,7 @@ class Bridge:
                         return text
                 from .archive import encode_archive
                 encode_archive(document, Credentials())
-                count = len(choices)
+                count = max(2, len(choices)) if {'charts_png', 'charts_svg'} & set(choices) else len(choices)
                 extension = ('.zip' if count > 1 else
                              {'pdf':'.pdf','report':'.md','extra':'.md','png':'.png','svg':'.svg',
                               'original':source['suffix'] if source else '.mp4','json':'.json'}[choices[0]])
@@ -643,7 +659,7 @@ class Bridge:
                 if source and (selection != self._clip_selection or not self._check_clip_source(require_association=True)):
                     return {'error': 'El vídeo cambió. Verifícalo de nuevo.'}
                 if source: source['fd'] = self._media.fd
-                started = self._clip_export.start(path, document, choices, charts, pdf_charts, source, Credentials())
+                started = self._clip_export.start(path, document, choices, charts, pdf_charts, source, Credentials(), view_state)
             return {'started': True} if started else {'error': 'Ya hay una exportación en curso.'}
         except Exception:
             return {'error': 'No se pudo preparar la exportación. Comprueba la selección y el destino.'}

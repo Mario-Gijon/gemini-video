@@ -7,9 +7,9 @@ const ClipVisuals = (() => {
   const index = list => new Map(list.map(r => [r.id, r]));
   const names = {
     V01:'Balón en el tiempo', V02:'Mapa de pases', V03:'Red de pases', V04:'Distancia de pase',
-    V05:'Posición táctica', V06:'Movimientos sin balón', V07:'Línea de tiempo', V08:'Densidad de acciones',
+    V05:'Posición táctica', V06:'Movimientos sin balón', V07:'Línea de tiempo', V08:'Secuencia de pases',
     V09:'Progresión territorial', V10:'Remates', V11:'Espacios libres', V12:'Superioridad visible',
-    V13:'Estructuras tácticas', V14:'Decisiones', V15:'Relaciones interpretativas', V16:'Evidencias',
+    V13:'Estructuras tácticas', V14:'Decisiones tácticas', V15:'Causas y consecuencias', V16:'Evidencias del vídeo',
     V17:'Eventos y cobertura', V18:'Posesión'
   };
   const groups = [
@@ -18,11 +18,11 @@ const ClipVisuals = (() => {
     ['Lectura y evidencia',['V07','V14','V15','V16','V17','V18']]
   ];
   const descriptions = {
-    V01:'Muestras temporales del balón. El marcador muestra una muestra registrada, sin interpolación.',
+    V01:'Explora las detecciones del balón en el tiempo. Puedes interpolar visualmente tramos compatibles; no es seguimiento real.',
     V02:'Extremos de pases con equipo y resultado conocidos. Las líneas indican desplazamiento entre extremos.',
     V03:'Conexiones entre IDs de jugadores. La disposición es una red abstracta, sin posiciones de campo.',
     V04:'Distancia recta entre extremos según las dimensiones declaradas. No mide la trayectoria recorrida.',
-    V05:'Posiciones registradas en una instantánea. Los jugadores sin posición quedan fuera.',
+    V05:'Consulta las posiciones disponibles de cada jugador. La interpolación solo une tramos compatibles; conserva las ausencias.',
     V06:'Extremos del movimiento sin balón registrado. La línea discontinua une los extremos.',
     V07:'Eventos ordenados por tiempo del archivo, con su descripción y base.',
     V08:'Recuento de eventos ubicados en celdas del campo. Describe la muestra disponible.',
@@ -41,6 +41,59 @@ const ClipVisuals = (() => {
   const outcomeNames = {successful:'Completado', unsuccessful:'No completado', unknown:'Resultado desconocido'};
   const palette = ['#b99aff','#55d9c0','#ffbe72','#82baff','#f39acb','#d3d982'];
   const inRegion = (p, r) => p.x >= r.start.x && p.x <= r.end.x && p.y >= r.start.y && p.y <= r.end.y;
+  // Visual interpolation, not a new observation or measured tracking. Only
+  // bounded adjacent samples sharing evidence, possession and confirmed camera
+  // continuity qualify. Original estimated points remain estimates; unknown
+  // pitch scale uses relative-coordinate plausibility, never metres/second.
+  function interpolate(a,b,t,context) {
+    if(!context.cameraConfirmed || !physical(a) || !physical(b) ||
+       !Number.isFinite(t) || !(a.time_s<t && t<b.time_s)) return null;
+    const dt=b.time_s-a.time_s, coord=context.coord;
+    if(!coord || !['pitch_percent','metres'].includes(coord.system) || dt>(context.player ? 2.5 : 3)) return null;
+    const metric=['known','assumed'].includes(coord.scale);
+    if(!metric && !(coord.scale==='unknown' && coord.system==='pitch_percent')) return null;
+    if(context.player ? (!context.playerId || !a.playerIds?.includes(context.playerId) || !b.playerIds?.includes(context.playerId))
+                      : (!a.team_id || a.team_id!==b.team_id)) return null;
+    const shared=(a.evidence_ids||[]).some(id=>(b.evidence_ids||[]).includes(id) &&
+      context.evidence.some(e=>e.id===id && e.start_s<=a.time_s && e.end_s>=b.time_s));
+    if(!shared) return null;
+    const possession=context.possessions.find(p=>p.basis==='observed' && p.team_id &&
+      p.start_s<=a.time_s && p.end_s>=b.time_s && (context.player || p.team_id===a.team_id));
+    if(!possession) return null;
+    const p=context.aPoint,q=context.bPoint;
+    if(!p||!q) return null;
+    // Guard relative displacement in percentage-coordinate units/s if scale
+    // is absent (not a physical velocity). Known scale preserves metric guard.
+    const sx=metric && coord.system==='pitch_percent'?coord.length_m/100:1;
+    const sy=metric && coord.system==='pitch_percent'?coord.width_m/100:1;
+    const speed=Math.hypot((q.x-p.x)*sx,(q.y-p.y)*sy)/dt;
+    if(!Number.isFinite(speed)||speed>(context.player?12:35)) return null;
+    const f=(t-a.time_s)/dt;
+    return {x:p.x+(q.x-p.x)*f,y:p.y+(q.y-p.y)*f};
+  }
+  function passNetwork(list,d,scope={}) {
+    const observed=list.filter(r=>r.basis==='observed' && r.ids.length===2 && r.team);
+    const links=new Set(observed.map(r=>r.ids.join('|')));
+    const positions=new Map();
+    for(const s of rows(d,'player_snapshots').filter(s=>s.basis==='observed' &&
+        s.time_s >= (scope.from??0) && s.time_s <= (scope.to??Infinity)))
+      for(const p of s.players) {
+        if(!positions.has(p.player_id)) positions.set(p.player_id,new Map());
+        positions.get(p.player_id).set(s.time_s,p.point);
+      }
+    const ids=[...new Set(observed.flatMap(r=>r.ids))];
+    if(observed.length<3 || links.size<2 || ids.length<3 || ids.some(id=>(positions.get(id)?.size||0)<2)) return null;
+    return new Map(ids.map(id=>{const ps=[...positions.get(id).values()];return [id,{x:ps.reduce((s,p)=>s+p.x,0)/ps.length,y:ps.reduce((s,p)=>s+p.y,0)/ps.length}];}));
+  }
+  // Hold the last recorded sample only between the first and last timestamps.
+  // Outside that closed interval there is no sample. No interpolation is performed.
+  function sampleAt(list, t, from, to) {
+    if (!Number.isFinite(t) || t < from || t > to || !list.length) return null;
+    const upper=n=>{let lo=0,hi=list.length;
+      while(lo<hi){const mid=(lo+hi)>>>1;if(list[mid].time<=n)lo=mid+1;else hi=mid;}return lo;};
+    const i=upper(t)-1, last=upper(to)-1, r=list[i];
+    return r && r.time>=from && i<=last && t<=list[last].time ? r : null;
+  }
   function build(d, flags, duration, scope=null) {
     const teams = index(rows(d,'teams')), players = index(rows(d,'players')), events = index(rows(d,'events'));
     const types = index(rows(d,'event_types'));
@@ -63,14 +116,24 @@ const ClipVisuals = (() => {
       return ts.length && ts.every(t=>t && t===ts[0]) ? ts[0] : null;
     };
     const ball = rows(d,'ball_positions').filter(physical);
+    const passSequence=[];
+    for(const p of rows(d,'passes').filter(physical)) {
+      const t=eventTime(p);
+      passSequence.push({id:p.id,time:t,order:passSequence.length,end:null,team:p.team_id,
+        ids:[p.from_player_id,p.to_player_id].filter(Boolean),basis:p.basis,r:p});
+    }
+    if(passSequence.every(r=>Number.isFinite(r.time)))passSequence.sort((a,b)=>a.time-b.time||a.order-b.order);
     if (new Set(ball.map(b=>b.time_s)).size >= 2)
       for (const b of ball) add('V01',b,b.time_s,null,b.team_id);
     for (const p of rows(d,'passes').filter(physical)) {
       const ids = [p.from_player_id,p.to_player_id];
       if (present(p.start,p.end,p.team_id,p.outcome) && p.outcome !== 'unknown')
         add('V02',p,eventTime(p),null,p.team_id,ids);
-      if (present(p.from_player_id,p.to_player_id,p.team_id))
-        add('V03',p,eventTime(p),null,p.team_id,ids);
+      if (present(p.from_player_id,p.to_player_id,p.team_id)) {
+        const t=eventTime(p);
+        if(Number.isFinite(t))add('V03',p,t,null,p.team_id,ids);
+        else data.V03.push({id:p.id,time:null,end:null,team:p.team_id,ids:ids.filter(Boolean),basis:p.basis,r:p});
+      }
       if (present(p.start,p.end) && ['known','assumed'].includes(d.coordinate_system?.scale))
         add('V04',p,eventTime(p),null,p.team_id,ids);
     }
@@ -120,7 +183,8 @@ const ClipVisuals = (() => {
         add('V13',t,s.time_s,null,t.team_id,ids,{snap:s});
       }
     }
-    for (const r of rows(d,'decisions')) add('V14',r,eventTime(r),null,playerTeam(r.player_id)||events.get(r.event_id)?.team_id,[r.player_id]);
+    for (const r of rows(d,'decisions')) add('V14',r,eventTime(r),events.get(r.event_id)?.end_s,
+      playerTeam(r.player_id)||events.get(r.event_id)?.team_id,[r.player_id]);
     for (const r of rows(d,'causal_relations')) {
       const a=events.get(r.from_event_id), b=events.get(r.to_event_id);
       if (a && b && a.id!==b.id) {
@@ -143,7 +207,12 @@ const ClipVisuals = (() => {
       data[key].sort((a,b)=>a.time-b.time || a.id.localeCompare(b.id));
       if (!flags?.[key]) data[key]=[];
     }
-    return {d, flags, data, teams, players, events, types, limit, truncated, declared:Number.isFinite(declared)};
+    const neighbors=new Map();
+    for(const group of ['ball_positions','player_snapshots']) {
+      const all=[...rows(d,group)].sort((a,b)=>a.time_s-b.time_s);
+      for(let i=0;i<all.length-1;i++)neighbors.set(all[i].id,all[i+1]);
+    }
+    return {d, flags, data, teams, players, events, types, limit, truncated, passSequence, neighbors, declared:Number.isFinite(declared)};
   }
   function filterRecords(list, f, key) {
     if(f.team && f.player && f.playerTeams.get(f.player) && f.playerTeams.get(f.player)!==f.team) return [];
@@ -166,7 +235,7 @@ const ClipVisuals = (() => {
     const xmax=coord?.system==='metres'?coord.length_m:100, ymax=coord?.system==='metres'?coord.width_m:100;
     return {x,y,w,h,xmax,ymax, point:p=>[x+w*p.x/xmax,y+h*p.y/ymax]};
   }
-  const api = {names,groups,descriptions,basisNames,build,filterRecords,pitchGeometry};
+  const api = {names,groups,descriptions,basisNames,build,filterRecords,pitchGeometry,sampleAt,interpolate,passNetwork};
   if (typeof document === 'undefined') return api;
   function html(tag, cls, value) {
     const n=document.createElement(tag); if (cls) n.className=cls;
@@ -174,7 +243,8 @@ const ClipVisuals = (() => {
   }
   function svg(tag, attrs={}, value) {
     const n=document.createElementNS(NS,tag);
-    for (const [k,v] of Object.entries(attrs)) if (v !== undefined && v !== null) n.setAttribute(k,String(v));
+    for (const [k,v] of Object.entries(attrs)) if (v !== undefined && v !== null)
+      n.setAttribute(k,typeof v==='number' && /e/i.test(String(v)) ? String(Number(v.toFixed(8))) : String(v));
     if (value !== undefined) n.textContent=String(value); return n;
   }
   const append = (parent,tag,attrs,value) => {const n=svg(tag,attrs,value); parent.append(n); return n;};
@@ -192,9 +262,12 @@ const ClipVisuals = (() => {
   }
   function teamName(m,id) { return m.teams.get(id)?.name || 'Equipo desconocido'; }
   function playerName(m,id) {
-    const p=m.players.get(id); return p ? (p.name || (present(p.jersey)?'#'+p.jersey:p.id)) : 'Jugador desconocido';
+    const p=m.players.get(id);
+    if(!p)return 'Jugador desconocido';
+    const jersey=present(p.jersey)?'#'+p.jersey:'';
+    return [p.name || p.role || 'Jugador '+([...m.players.keys()].indexOf(id)+1),jersey].filter(Boolean).join(' · ');
   }
-  function playerLabel(m,id) {const name=playerName(m,id);return name===id?name:name+' ['+id+']';}
+  function playerLabel(m,id) {return playerName(m,id);}
   function eventName(m,e) { return m.types.get(e?.type_id)?.label || 'Evento'; }
   function baseSVG(title, height=500) {
       const root=svg('svg',{xmlns:NS,viewBox:'0 0 760 '+height,role:'group','aria-label':title, 'class':'tac-svg'});
@@ -245,38 +318,61 @@ const ClipVisuals = (() => {
     circle(root,b[0],b[1],4,{fill:'none',stroke:c,'stroke-width':2});
   }
   function rowTitle(m,r) {
-    return time(r.time)+' · '+(basisNames[r.basis]||'')+(r.team?' · '+teamName(m,r.team):'');
+    return (Number.isFinite(r.time)?time(r.time)+' · ':'')+(basisNames[r.basis]||'')+(r.team?' · '+teamName(m,r.team):'');
   }
   function describe(m,key,r) {
     const v=r.r, prefix=rowTitle(m,r);
     if (key==='V07'||key==='V17') return prefix+' · '+eventName(m,v)+' · '+v.description;
     if (key==='V02'||key==='V03'||key==='V04') return prefix+' · '+
       (v.from_player_id||v.to_player_id ? (v.from_player_id?playerLabel(m,v.from_player_id):'Jugador desconocido')+' → '+
-        (v.to_player_id?playerLabel(m,v.to_player_id):'Jugador desconocido') : v.id)+
+        (v.to_player_id?playerLabel(m,v.to_player_id):'Jugador desconocido') : 'Pase')+
       (v.outcome?' · '+outcomeNames[v.outcome]:'');
     if (key==='V10') return prefix+' · '+v.result;
-    if (key==='V14') return prefix+' · '+v.actual+' / '+v.alternative;
-    if (key==='V15') return prefix+' · '+v.relation;
+    if (key==='V14') return prefix+' · '+(r.ids.length?playerName(m,r.ids[0]):'Decisión');
+    if (key==='V15') return prefix+' · Relación entre eventos';
     if (key==='V16') return prefix+' · '+v.observation;
     if (key==='V13') return prefix+' · '+(v.label||v.groups.map(g=>g.label).join(', '));
     if (key==='V11') return prefix+' · Espacio libre';
     if (key==='V12') return prefix+' · '+r.counts.map(([id,n])=>teamName(m,id)+': '+n).join(' / ');
     if (key==='V06') return prefix+' · '+playerName(m,v.player_id);
     if (key==='V18') return prefix+' · '+teamName(m,r.team);
-    if (key==='V01'||key==='V09') return prefix+' · X '+fmt(v.point.x)+' · Y '+fmt(v.point.y)+' '+(m.d.coordinate_system?.system==='metres'?'m':'%');
-    return prefix+' · '+r.id;
+    if (key==='V01'||key==='V09') return prefix+' · Balón';
+    return prefix+' · '+(r.ids.length?playerName(m,r.ids[0]):names[key]);
   }
-  function textLines(root,x,y,value,max=42,opts={}) {
+  function wrappedLines(value,max=42) {
     const words=String(value).split(/\s+/), lines=[]; let current='';
     for (let word of words) {
       while (word.length>max) { if(current){lines.push(current);current='';} lines.push(word.slice(0,max));word=word.slice(max); }
       if (current && (current+' '+word).length>max) {lines.push(current);current=word;} else current+=(current?' ':'')+word;
     }
     if(current) lines.push(current);
-    if(lines.length>3) { lines.length=3; lines[2]=lines[2].slice(0,max-1)+'…'; }
+    return lines;
+  }
+  function textLines(root,x,y,lines,opts={}) {
     lines.forEach((v,i)=>label(root,x,y+i*19,v,opts));
   }
-  function draw(model,key,list,selected,activate,categoryPage=0) {
+  function comparisonField(m,key,r) {
+    const events=key==='V14'?[m.events.get(r.r.event_id)]:[r.a,r.b];
+    if(!events.some(e=>e?.location))return null;
+    const root=baseSVG('Ubicaciones registradas'),g=pitchGeometry(m.d.coordinate_system);
+    pitch(root,m);
+    const placed=new Map();
+    events.forEach((e,i)=>{
+      if(!e?.location)return;
+      const xy=g.point(e.location);
+      const signature=xy.join(',');
+      if(placed.has(signature)) {
+        label(root,xy[0],xy[1]-16,'1 · 2',{'font-size':13,'text-anchor':'middle',fill:'#fff'});
+        return;
+      }
+      placed.set(signature,true);
+      circle(root,xy[0],xy[1],11,{fill:palette[i],stroke:'#fff','stroke-width':2});
+      label(root,xy[0],xy[1]+4,i+1,{'font-size':12,'text-anchor':'middle',fill:'#181622','font-weight':700});
+    });
+    label(root,380,483,'Ubicaciones declaradas · sin trayectorias inferidas',{'text-anchor':'middle'});
+    return root;
+  }
+  function draw(model,key,list,selected,activate,categoryPage=0,view={}) {
     const m=model, root=baseSVG(names[key]), g=pitchGeometry(m.d.coordinate_system);
     const selectMark = r=>()=>activate(r);
     const markDot=(r,point,c=color(m,r.team),radius=7)=>{
@@ -289,7 +385,96 @@ const ClipVisuals = (() => {
       const a=g.point(r.start), b=g.point(r.end);
       return rect(root,a[0],a[1],b[0]-a[0],b[1]-a[1],{rx:3,fill:c,'fill-opacity':active ? .27 : .14,stroke:c,'stroke-width':active?3:2,'stroke-dasharray':'6 4'});
     };
+    if(view.sequence) {
+      label(root,20,25,'Secuencia de pases · orden registrado',{'font-size':16});
+      let y=43;
+      list.forEach((r,i)=>{
+        const a=r.r.from_player_id?playerName(m,r.r.from_player_id):'Origen desconocido',
+          b=r.r.to_player_id?playerName(m,r.r.to_player_id):'Destino desconocido';
+        const first=wrappedLines((i+1)+' · '+a+' → '+b,86);
+        const second=wrappedLines((Number.isFinite(r.time)?time(r.time)+' · ':'')+teamName(m,r.team)+' · '+(outcomeNames[r.r.outcome]||'Resultado desconocido'),100);
+        const h=14+19*(first.length+second.length);
+        if(y+h>11950)return;
+        const n=rect(root,12,y,736,h,{rx:5,fill:r===selected?'#483461':'#292338'});
+        append(n,'title',{},a+' → '+b);
+        mark(root,'circle',{cx:28,cy:y+18,r:8,fill:color(m,r.team)},a+' → '+b,selectMark(r));
+        textLines(root,46,y+19,first,{'font-size':13});
+        textLines(root,46,y+19+first.length*19,second,{'font-size':11});
+        y+=h+5;
+      });
+      root.setAttribute('viewBox','0 0 760 '+Math.max(150,y+10));
+      return root;
+    }
     if (['V01','V02','V05','V06','V08','V09','V10','V11','V12','V13'].includes(key)) field();
+    if(!list.length && ['V01','V02','V04','V05','V06','V09','V10','V11','V12','V13'].includes(key)) {
+      label(root,380,483,'Sin registro anterior en el intervalo',{'text-anchor':'middle'});return root;
+    }
+    if((key==='V01'||key==='V05') && view.motion) {
+      const t=view.cursor, snaps=view.records, isBall=key==='V01';
+      const ctx={cameraConfirmed:true,coord:m.d.coordinate_system,evidence:rows(m.d,'evidence'),
+        possessions:rows(m.d,'possession_intervals')};
+      const visibleIds=new Set(snaps.map(r=>r.id));
+      let drawnSegments=0, interpolated=false;
+      function join(a,b,until) {
+        if(!b || !visibleIds.has(b.id) || a.time_s>=until || b.time_s<=a.time_s)return;
+        const end=Math.min(until,b.time_s), probe=(a.time_s+b.time_s)/2;
+        const drawPart=(p,q,extra)=>{
+          const valid=interpolate(a,b,probe,{...ctx,...extra,aPoint:p,bPoint:q});
+          if(!valid)return;
+          const target=end===b.time_s?q:interpolate(a,b,end,{...ctx,...extra,aPoint:p,bPoint:q});
+          if(!target)return;
+          const x=g.point(p),y=g.point(target);
+          const ink=isBall?'#f8e9ae':color(m,m.players.get(extra.playerId)?.team_id);
+          line(root,x[0],x[1],y[0],y[1],{stroke:ink,'stroke-width':2,'stroke-dasharray':'5 5','stroke-opacity':.8});
+          drawnSegments++;if(end<b.time_s)interpolated=true;
+        };
+        if(isBall)drawPart(a.point,b.point,{});
+        else for(const p of a.players) {
+          if(m.filter.team && m.players.get(p.player_id)?.team_id!==m.filter.team || m.filter.player && p.player_id!==m.filter.player)continue;
+          const q=b.players?.find(v=>v.player_id===p.player_id);
+          if(q)drawPart(p.point,q.point,{player:true,playerId:p.player_id});
+        }
+      }
+      if(view.interpolate)for(const r of snaps) {
+        if(r.time>=t)break;
+        join(r.r,m.neighbors.get(r.id),t);
+      }
+      const pointMark=(p,id,basis,current=false)=>{
+        const xy=g.point(p), c=isBall?'#f8e9ae':color(m,m.players.get(id)?.team_id);
+        circle(root,xy[0],xy[1],current?10:4,{fill:c,'fill-opacity':current?1:.42,
+          stroke:basis==='observed'?'#181622':'#fff','stroke-dasharray':basis==='observed'?null:'3 2'});
+        if(current&&!isBall) {
+          const jersey=m.players.get(id)?.jersey;
+          label(root,xy[0]+12,xy[1]-8,jersey!=null?'#'+jersey:'J'+([...m.players.keys()].indexOf(id)+1),{'font-size':13});
+        }
+      };
+      for(const r of snaps) {
+        if(r.time>t)break;
+        if(isBall)pointMark(r.r.point,null,r.basis,r.time===t);
+        else for(const p of r.r.players) {
+          if(m.filter.team && m.players.get(p.player_id)?.team_id!==m.filter.team || m.filter.player && p.player_id!==m.filter.player)continue;
+          pointMark(p.point,p.player_id,r.basis,r.time===t);
+        }
+      }
+      if(view.interpolate && selected) {
+        const a=selected.r,b=m.neighbors.get(a.id);
+        if(b && a.time_s<t && visibleIds.has(b.id)) {
+          if(isBall) {
+            const p=interpolate(a,b,t,{...ctx,aPoint:a.point,bPoint:b.point});
+            if(p){pointMark(p,null,'interpolated',true);interpolated=true;}
+          } else for(const p of a.players) {
+            if(m.filter.team && m.players.get(p.player_id)?.team_id!==m.filter.team || m.filter.player && p.player_id!==m.filter.player)continue;
+            const q=b.players.find(v=>v.player_id===p.player_id);
+            const v=interpolate({...a,playerIds:a.players.map(x=>x.player_id)},
+              {...b,playerIds:b.players.map(x=>x.player_id)},t,{...ctx,player:true,playerId:p.player_id,aPoint:p.point,bPoint:q?.point});
+            if(v){pointMark(v,p.player_id,'interpolated',true);interpolated=true;}
+          }
+        }
+      }
+      label(root,380,483,interpolated?'Posición interpolada · estimación visual':drawnSegments?'Muestras y tramos interpolados · estimación visual':selected?.time===t?'Muestra registrada':'Histórico registrado · sin posición actual',
+        {'text-anchor':'middle',fill:'#e5d8ff'});
+      return root;
+    }
     if (key==='V01') {
       if(list.length) { const r=list.find(x=>x===selected)||list[0]; markDot(r,r.r.point,'#f8e9ae',10);
         label(root,380,483,'Muestra '+time(r.time)+' · '+basisNames[r.basis],{'text-anchor':'middle',fill:'#e5d8ff'}); }
@@ -301,10 +486,16 @@ const ClipVisuals = (() => {
         markDot(r,v.origin,c,8);
         const xy=g.point(v.origin);
         const right=xy[0]>g.x+g.w*.8;
-        label(root,xy[0]+(right?-10:10),xy[1]-9,v.result.slice(0,20),{'font-size':13,fill:'#fff','text-anchor':right?'end':'start'});
+        label(root,xy[0]+(right?-10:10),xy[1]-9,'Remate',{'font-size':13,fill:'#fff','text-anchor':right?'end':'start'});
       } else {
         segment(root,g.point(v.start),g.point(v.end),c,key==='V06'||v.outcome==='unsuccessful');
         markDot(r,v.end,c,6);
+        if(key==='V02') {
+          const a=g.point(v.start),b=g.point(v.end),dx=b[0]-a[0],dy=b[1]-a[1],len=Math.hypot(dx,dy)||1;
+          line(root,b[0],b[1],b[0]-10*dx/len+5*dy/len,b[1]-10*dy/len-5*dx/len,{stroke:c,'stroke-width':2});
+          line(root,b[0],b[1],b[0]-10*dx/len-5*dy/len,b[1]-10*dy/len+5*dx/len,{stroke:c,'stroke-width':2});
+          label(root,(a[0]+b[0])/2,(a[1]+b[1])/2-6,m.data.V02.indexOf(r)+1,{'font-size':15,fill:'#fff','font-weight':700});
+        }
       }
     }
     if (key==='V05'||key==='V12'||key==='V13') {
@@ -325,7 +516,8 @@ const ClipVisuals = (() => {
           if(key==='V12' && !r.ids.includes(p.player_id)) continue;
           dot(root,xy,c,playerName(m,p.player_id)+' · '+basisNames[snap.basis],selectMark(r),snap.basis==='estimated',8);
           const right=xy[0]>g.x+g.w*.8;
-          label(root,xy[0]+(right?-11:11),xy[1]-8,playerName(m,p.player_id).slice(0,18),{'font-size':12,fill:'#fff','text-anchor':right?'end':'start'});
+          const short=m.players.get(p.player_id)?.jersey;
+          label(root,xy[0]+(right?-11:11),xy[1]-8,short!=null?'#'+short:'J'+([...m.players.keys()].indexOf(p.player_id)+1),{'font-size':12,fill:'#fff','text-anchor':right?'end':'start'});
         }
         label(root,380,483,'Instantánea '+time(snap.time_s),{'text-anchor':'middle',fill:'#e5d8ff'});
       }
@@ -367,10 +559,11 @@ const ClipVisuals = (() => {
     if (key==='V03') {
       const counts=new Map(), ids=[...new Set(list.flatMap(r=>r.ids))];
       const compact=ids.length<=3;
-      if(compact) root.setAttribute('viewBox','0 0 760 325');
+      if(view.network)field();
+      else if(compact) root.setAttribute('viewBox','0 0 760 325');
       const center=compact?150:230;
-      circle(root,380,center,compact?118:175,{fill:'none',stroke:'#373048','stroke-width':1,'stroke-dasharray':'4 6'});
-      const coords=new Map(ids.map((id,i)=>[id,ids.length===1?[380,center]:
+      if(!view.network)circle(root,380,center,compact?118:175,{fill:'none',stroke:'#373048','stroke-width':1,'stroke-dasharray':'4 6'});
+      const coords=view.network ? new Map([...view.network].map(([id,p])=>[id,g.point(p)])) : new Map(ids.map((id,i)=>[id,ids.length===1?[380,center]:
         ids.length===2?[200+i*360,center]:[380+245*Math.cos(2*Math.PI*i/ids.length-Math.PI/2),center+(compact?105:175)*Math.sin(2*Math.PI*i/ids.length-Math.PI/2)]]));
       for(const r of list) {const k=r.ids.join('|');if(!counts.has(k))counts.set(k,[]);counts.get(k).push(r);}
       for(const rs of counts.values()) {
@@ -378,7 +571,7 @@ const ClipVisuals = (() => {
         if(r.ids[0]===r.ids[1]) mark(root,'circle',{cx:a[0]+12,cy:a[1]-10,r:11,fill:'none',
           stroke:color(m,r.team),'stroke-width':3},playerLabel(m,r.ids[0])+' · '+rs.length+' pases',selectMark(r));
         else {
-          const c=color(m,r.team), dx=b[0]-a[0],dy=b[1]-a[1],len=Math.hypot(dx,dy),ux=dx/len,uy=dy/len;
+          const c=color(m,r.team), dx=b[0]-a[0],dy=b[1]-a[1],len=Math.hypot(dx,dy)||1,ux=dx/len,uy=dy/len;
           mark(root,'line',{x1:a[0],y1:a[1],x2:b[0],y2:b[1],stroke:c,'stroke-width':Math.min(10,2+rs.length),'stroke-opacity':.7},
             playerName(m,r.ids[0])+' → '+playerName(m,r.ids[1])+' · '+rs.length+' pases',selectMark(r));
           const x=b[0]-ux*14,y=b[1]-uy*14;
@@ -389,8 +582,17 @@ const ClipVisuals = (() => {
       }
       for(const id of ids) {const p=coords.get(id),r=list.find(v=>v.ids.includes(id));
         dot(root,p,color(m,m.players.get(id)?.team_id),playerLabel(m,id),r?selectMark(r):null,false,10);
-        label(root,p[0],p[1]+25,playerLabel(m,id).slice(0,24),{'text-anchor':'middle','font-size':12,fill:'#fff'});}
-      label(root,380,compact?304:454,'Red de IDs · '+list.length+' pases mostrados',{'text-anchor':'middle'});
+        label(root,p[0],p[1]+25,'J'+([...m.players.keys()].indexOf(id)+1),{'text-anchor':'middle','font-size':12,fill:'#fff'});}
+      label(root,380,view.network?483:compact?304:454,view.network?'Posición media observada · grosor = frecuencia':'Red de pases · '+list.length+' pases mostrados',{'text-anchor':'middle'});
+      if(view.network && view.exporting) {
+        let y=515;
+        for(const id of ids) {
+          const ls=wrappedLines('J'+([...m.players.keys()].indexOf(id)+1)+' · '+playerName(m,id)+' · '+teamName(m,m.players.get(id)?.team_id),90);
+          if(y+ls.length*19>11950)break;
+          textLines(root,25,y,ls,{'font-size':13});y+=ls.length*19+3;
+        }
+        root.setAttribute('viewBox','0 0 760 '+(y+12));
+      }
     }
     if (key==='V04') {
       const coord=m.d.coordinate_system;
@@ -399,7 +601,7 @@ const ClipVisuals = (() => {
       root.setAttribute('viewBox','0 0 760 '+height);
       label(root,190,17,'Distancia entre extremos (m)'); line(root,190,45,700,45);
       for(const f of [0,.5,1]) label(root,190+510*f,39,fmt(max*f),{'text-anchor':'middle','font-size':12});
-      list.forEach((r,i)=>{const y=60+i*40; label(root,178,y+15,time(r.time)+' · '+(r.ids[0]?playerName(m,r.ids[0]).slice(0,13):r.id),{'text-anchor':'end','font-size':12});
+      list.forEach((r,i)=>{const y=60+i*40; label(root,178,y+15,time(r.time),{'text-anchor':'end','font-size':12});
         if(distances[i]===0) dot(root,[190,y+10],color(m,r.team),'0 m',selectMark(r),false,4);
         else mark(root,'rect',{x:190,y,width:510*distances[i]/max,height:21,rx:5,fill:color(m,r.team)},fmt(distances[i])+' m',selectMark(r));
         label(root,Math.min(706,195+510*distances[i]/max),y+15,fmt(distances[i]),{'font-size':12,fill:'#fff'});});
@@ -411,8 +613,9 @@ const ClipVisuals = (() => {
       for(const f of [0,.25,.5,.75,1]) {const x=px(m.limit*f);line(root,x,34,x,height-22,{stroke:'#423b53','stroke-dasharray':'3 4'});
         label(root,x,31,fmt(m.limit*f),{'text-anchor':'middle','font-size':11});}
       list.forEach((r,i)=>{const y=48+i*39;
-        const title=key==='V07'?eventName(m,r.r):key==='V16'?'Evidencia '+r.id:teamName(m,r.team);
-        label(root,left-10,y+15,title.slice(0,19),{'text-anchor':'end','font-size':12});
+        const title=key==='V07'?eventName(m,r.r):key==='V16'?'Evidencia '+(i+1):teamName(m,r.team);
+        const n=(view.records?.indexOf(r)??i)+1;
+        label(root,left-10,y+15,key==='V16'?'Evidencia '+n:'Evento '+n,{'text-anchor':'end','font-size':12});
         const end=Number.isFinite(r.end)?r.end:r.time, x=px(Math.min(r.time,end)), w=Math.abs(px(end)-px(r.time));
         if(w>0) mark(root,'rect',{x,y,width:Math.max(3,w),height:21,rx:5,fill:color(m,r.team),'fill-opacity':r===selected?1:.75},describe(m,key,r),selectMark(r));
         else dot(root,[x,y+10],color(m,r.team),describe(m,key,r),selectMark(r),r.basis==='estimated',6);
@@ -451,7 +654,7 @@ const ClipVisuals = (() => {
       const max=Math.max(1,...all.map(x=>x[1]));
       const strip=55+entries.length*42, height=Math.max(180,strip+80);root.setAttribute('viewBox','0 0 760 '+height);
       label(root,210,20,'Eventos observados en la muestra (n)');
-      entries.forEach(([id,n],i)=>{const y=36+i*42;label(root,196,y+16,m.types.get(id)?.label?.slice(0,22)||id,{'text-anchor':'end'});
+      entries.forEach(([id,n],i)=>{const y=36+i*42;label(root,196,y+16,'Tipo '+(categoryPage*12+i+1),{'text-anchor':'end'});
         const r=list.find(v=>v.r.type_id===id);
         mark(root,'rect',{x:210,y,width:470*n/max,height:23,rx:5,fill:palette[0]},n+' eventos',selectMark(r));label(root,220+470*n/max,y+16,n,{fill:'#fff'});});
       label(root,65,strip+12,'Momentos con eventos observados (s)',{'font-size':13});
@@ -464,17 +667,22 @@ const ClipVisuals = (() => {
     if (key==='V14'||key==='V15') {
       const r=list.find(x=>x===selected)||list[0];
       if(r) {
-        root.setAttribute('viewBox','0 0 760 315');
+        const fieldView=comparisonField(m,key,r);
+        const top=fieldView?510:0;
+        if(fieldView)for(const child of [...fieldView.childNodes])root.append(child);
         const v=r.r, left=key==='V14'?v.actual:eventName(m,r.a)+' · '+time(r.a.time_s);
         const right=key==='V14'?v.alternative:eventName(m,r.b)+' · '+time(r.b.time_s);
-        rect(root,20,28,345,135,{rx:12,fill:'#292338',stroke:'#66548a'});
-        rect(root,395,28,345,135,{rx:12,fill:'#30243b',stroke:'#795b82'});
-        label(root,36,51,key==='V14'?'ACCIÓN DECLARADA':'EVENTO DE ORIGEN',{'font-size':12,fill:'#c9afff','font-weight':700});
-        label(root,411,51,key==='V14'?'ALTERNATIVA HIPOTÉTICA':'EVENTO RELACIONADO',{'font-size':12,fill:'#f2b5dc','font-weight':700});
-        textLines(root,36,79,left,38);textLines(root,411,79,right,38);
-        if(key==='V15') {line(root,240,190,520,190,{'stroke-dasharray':'5 5',stroke:'#b99aff','stroke-width':2});
-          label(root,380,214,'Relación interpretativa',{'text-anchor':'middle',fill:'#cfb7ff'});textLines(root,36,242,v.relation,90);}
-        else label(root,380,203,basisNames[r.basis]+' · '+time(r.time),{'text-anchor':'middle'});
+        const ll=wrappedLines(left,35), rr=wrappedLines(right,35);
+        const bottom=top+80+19*Math.max(ll.length,rr.length);
+        const relation=key==='V15'?wrappedLines(v.relation,90):[];
+        root.setAttribute('viewBox','0 0 760 '+(bottom+75+relation.length*19));
+        rect(root,20,top+28,345,bottom-top-28,{rx:12,fill:'#292338',stroke:'#66548a'});
+        rect(root,395,top+28,345,bottom-top-28,{rx:12,fill:'#30243b',stroke:'#795b82'});
+        label(root,36,top+51,key==='V14'?'ACCIÓN DECLARADA':'EVENTO DE ORIGEN',{'font-size':12,fill:'#c9afff','font-weight':700});
+        label(root,411,top+51,key==='V14'?'ALTERNATIVA HIPOTÉTICA':'EVENTO RELACIONADO',{'font-size':12,fill:'#f2b5dc','font-weight':700});
+        textLines(root,36,top+79,ll);textLines(root,411,top+79,rr);
+        if(key==='V15') {label(root,380,bottom+23,'Relación interpretativa',{'text-anchor':'middle',fill:'#cfb7ff'});textLines(root,36,bottom+48,relation);}
+        else label(root,380,bottom+25,'Alternativa hipotética · '+time(r.time),{'text-anchor':'middle'});
       }
     }
     return root;
@@ -497,29 +705,31 @@ const ClipVisuals = (() => {
     return new XMLSerializer().serializeToString(copy(node));
   }
   function button(text, cls, click) {
-    const b=html('button',cls||'secondary',text);b.type='button';b.addEventListener('click',click);return b;
+    const b=html('button',cls||'secondary',text);b.type='button';b.dataset.focus=text;b.addEventListener('click',click);return b;
   }
   function selectField(parent,title,options,value,change) {
     const l=html('label','',title), s=html('select');
     for(const [id,name] of options) s.append(new Option(name,id));
-    s.value=value; s.addEventListener('change',()=>change(s.value)); l.append(s);parent.append(l);return s;
+    s.dataset.focus=title;s.value=value; s.addEventListener('change',()=>change(s.value)); l.append(s);parent.append(l);return s;
   }
   function render(host,d,flags,options={}) {
     host.replaceChildren();
     const saved=options.saved || {};
-    let model=build(d,flags,options.duration);
-    const available=Object.keys(names).filter(k=>flags?.[k] && model.data[k].length);
+    const baseModel=options.model || build(d,flags,options.duration);
+    let model={...baseModel};
+    const available=Object.keys(names).filter(k=>
+      (flags?.[k] && model.data[k].length) || (k==='V08' && flags?.V03 && model.passSequence.length));
     if(!available.length) {host.append(html('p','chart-note','No hay visualizaciones con evidencia suficiente.'));return null;}
     if(saved.filter) model=build(d,flags,options.duration,saved.filter);
     let key=available.includes(saved.key)?saved.key:available[0];
     const filter={team:'',player:'',from:0,to:model.limit,...(saved.filter||{})};
     const playerTeams=new Map([...model.players].map(([id,p])=>[id,p.team_id]));
-    let selected=saved.selected||'', page=0, categoryPage=0, follow=true, playing=false, animation=null, started=0, offset=0;
+    let selected=saved.selected||'', page=saved.page||0, categoryPage=saved.categoryPage||0, follow=saved.follow ?? false, playing=false, animation=null, started=0, offset=0;
+    let loop=!!saved.loop, interpolation=!!saved.interpolation, cameraConfirmed=!!saved.cameraConfirmed;
+    let densityMode=saved.densityMode || '', ordinal=-1;
+    let cursor=Number.isFinite(saved.cursor)?saved.cursor:(options.currentTime?.()||0);
     let currentSVG=null, currentList=[], selectedRecord=null, lastTime=options.currentTime?.()||0, expanded=false, dialog=null;
-    const narrowQuery=window.matchMedia('(max-width: 560px)');
-    let filtersOpen=!narrowQuery.matches;
-    const resizeFilters=()=>{filtersOpen=!narrowQuery.matches;const panel=shell.querySelector('.tac-filter-panel');if(panel)panel.open=filtersOpen;};
-    narrowQuery.addEventListener('change',resizeFilters);
+    let filtersOpen=false; // Advanced range filters remain collapsed until explicitly opened.
     const shell=html('section','tac-workspace');host.append(shell);
     const head=html('div','tac-head'), intro=html('div');
     intro.append(html('div','tac-kicker','ANÁLISIS TÁCTICO'),html('h2','','Visualizaciones'));
@@ -529,40 +739,60 @@ const ClipVisuals = (() => {
     const body=html('div','tac-body');shell.append(body);
     const rootGroup=k=>groups.findIndex(g=>g[1].includes(k));
     let group=rootGroup(key);
-    function save() {
-      Object.assign(saved,{key,filter:{team:filter.team,player:filter.player,from:filter.from,to:filter.to},selected});
-      if(shell.isConnected) shell.dispatchEvent(new CustomEvent('clip-chart-change',{bubbles:true}));
+    function save(notify=true) {
+      Object.assign(saved,{key,filter:{team:filter.team,player:filter.player,from:filter.from,to:filter.to},selected,cursor,follow,
+        loop,interpolation,cameraConfirmed,densityMode,page,categoryPage});
+      if(notify && shell.isConnected) shell.dispatchEvent(new CustomEvent('clip-chart-change',{bubbles:true}));
     }
-    function stop() {playing=false;if(animation!==null)clearTimeout(animation);animation=null;}
+    function stop() {playing=false;if(animation!==null)cancelAnimationFrame(animation);animation=null;}
     function navDraw() {
       nav.replaceChildren();tabs.replaceChildren();
       groups.forEach(([name,keys],i)=>{
-        const b=button(name,'tac-group',()=>{group=i;const next=keys.find(k=>available.includes(k));if(next)choose(next);else navDraw();});
-        b.disabled=!keys.some(k=>available.includes(k));
+        const b=button(name,'tac-group',()=>{group=i;const next=keys.find(k=>available.includes(k));if(next)choose(next);else navDraw();
+          nav.querySelector('[data-focus="group-'+i+'"]')?.focus({preventScroll:true});});
+        b.dataset.focus='group-'+i;b.disabled=!keys.some(k=>available.includes(k));
         b.setAttribute('aria-pressed',String(i===group));nav.append(b);
       });
       for(const k of groups[group][1]) {
-        const b=button(k+' · '+names[k],'tac-tab',()=>choose(k));
-        b.disabled=!available.includes(k);b.setAttribute('aria-pressed',String(k===key));
-        if(b.disabled)b.title='Sin evidencia dibujable';tabs.append(b);
+        const b=button(k==='V08'&&model.passSequence.length?'Secuencia de pases':names[k],'tac-tab',()=>choose(k));
+        b.dataset.focus='chart-'+k;b.disabled=!available.includes(k);b.setAttribute('aria-pressed',String(k===key));
+        if(b.disabled) {
+          b.title=k==='V04' && !['known','assumed'].includes(d.coordinate_system?.scale)
+            ? 'No disponible · escala desconocida' : 'Sin evidencia dibujable';
+          if(k==='V04') b.textContent+=' · N/A';
+        }
+        tabs.append(b);
       }
     }
     function choose(k) {
       if(!available.includes(k))return;
       stop();key=k;group=rootGroup(k);selected='';page=0;categoryPage=0;filter.team='';filter.player='';navDraw();drawBody();
+      tabs.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
     }
     function recordKey(r) {return r.id+'@'+r.time+'@'+(r.snap?.id||'');}
-    function isSample() {return ['V01','V05','V12','V13','V14','V15'].includes(key);}
     function canSeek(t) {return !!options.canSeek?.(t);}
-    function seek(t) {if(canSeek(t))options.seek?.(t);}
+    function seek(t) {if(canSeek(t)){if(dialog)toggleExpand();options.seek?.(t);}}
+    function showEvidence(id) {if(dialog)toggleExpand();options.evidence?.(id);}
     function drawBody() {
+      const focusKey=body.contains(document.activeElement)?document.activeElement.dataset.focus:null;
+      const restoreFocus=()=>{if(focusKey) body.querySelectorAll('[data-focus]').forEach(n=>{
+        if(n.dataset.focus===focusKey)n.focus({preventScroll:true});
+      });};
       body.replaceChildren();model.filter={...filter,playerTeams};
-      currentList=filterRecords(model.data[key],model.filter,key);
+      const filteredPasses=filterRecords(model.passSequence,model.filter,'V03');
+      const network=model.passSequence.every(r=>Number.isFinite(r.time))?passNetwork(filteredPasses,d,filter):null;
+      const sequence=(key==='V03'&&!network)||(key==='V08'&&model.passSequence.length && densityMode!=='density');
+      const source=sequence?model.passSequence:model.data[key];
+      const orderOnly=source.length>0 && source.some(r=>!Number.isFinite(r.time));
+      currentList=orderOnly?source.filter(r=>(!filter.team||r.team===filter.team)&&(!filter.player||r.ids.includes(filter.player))):
+        filterRecords(source,model.filter,key);
       const matching=currentList.find(r=>recordKey(r)===selected);
       selectedRecord=matching||currentList[0]||null;selected=selectedRecord?recordKey(selectedRecord):'';
       save();
       const title=html('div','tac-chart-head'), text=html('div');
-      text.append(html('div','tac-kicker',key),html('h3','',names[key]),html('p','tac-description',descriptions[key]));
+      text.append(html('h3','',sequence?'Secuencia de pases':key==='V08'?'Densidad de acciones':names[key]),html('p','tac-description',
+        sequence?'Pases registrados en orden. Los extremos desconocidos permanecen sin identificar.':
+        key==='V03'?'Posiciones medias observadas. Se requieren tres pases, dos conexiones y dos posiciones observadas por jugador. El grosor indica frecuencia.':descriptions[key]));
       const expand=button(expanded?'Cerrar ampliación':'Ampliar','tac-quiet',()=>toggleExpand());
       title.append(text,expand);body.append(title);
       const filterPanel=html('details','tac-filter-panel');filterPanel.open=filtersOpen;
@@ -570,7 +800,7 @@ const ClipVisuals = (() => {
       filterPanel.addEventListener('toggle',()=>{if(filterPanel.isConnected)filtersOpen=filterPanel.open;});
       const controls=html('div','tac-filters');filterPanel.append(controls);body.append(filterPanel);
       const teamIds=new Set(), playerIds=new Set();
-      for(const r of model.data[key]) {
+      for(const r of source) {
         if(r.team)teamIds.add(r.team);
         for(const id of r.ids) {playerIds.add(id);if(playerTeams.get(id))teamIds.add(playerTeams.get(id));}
       }
@@ -580,23 +810,31 @@ const ClipVisuals = (() => {
         v=>{filter.team=v;filter.player='';selected='';page=0;stop();drawBody();});
       if(playerIds.size) selectField(controls,'Jugador',[['','Todos'],...[...playerIds].map(id=>[id,playerName(model,id)])],filter.player,
         v=>{filter.player=v;selected='';page=0;stop();drawBody();});
-      for(const [field,title] of [['from','Desde (s)'],['to','Hasta (s)']]) {
-        const l=html('label','',title), input=html('input');input.type='number';input.min='0';input.max=String(model.limit);
-        input.step='any';input.value=String(filter[field]);
-        input.addEventListener('change',()=>{
-          const n=Number(input.value);
-          if(input.value===''||!Number.isFinite(n)) {input.value=String(filter[field]);return;}
-          filter[field]=Math.max(0,Math.min(model.limit,n));
-          if(filter.from>filter.to) filter[field==='from'?'to':'from']=filter[field];
-          model=build(d,flags,options.duration,filter);
-          selected='';page=0;stop();drawBody();
-        });l.append(input);controls.append(l);
+      if(!orderOnly && model.limit>0) {
+        const range=html('div','tac-range-filter'), caption=html('span','',time(filter.from)+' – '+time(filter.to));
+        const track=html('div','tac-range-track');
+        for(const [field,label] of [['from','Inicio del intervalo'],['to','Fin del intervalo']]) {
+          const input=html('input');input.type='range';input.min='0';input.max=String(model.limit);input.step='any';
+          input.value=String(filter[field]);input.dataset.focus=field;input.setAttribute('aria-label',label);
+          input.addEventListener('input',()=>{
+            const n=Number(input.value);
+            filter[field]=field==='from'?Math.min(n,filter.to):Math.max(n,filter.from);
+            input.value=String(filter[field]);caption.textContent=time(filter.from)+' – '+time(filter.to);
+          });
+          input.addEventListener('change',()=>{model=build(d,flags,options.duration,filter);selected='';page=0;stop();drawBody();});
+          track.append(input);
+        }
+        range.append(caption,track);controls.append(range);
+      }
+      if(key==='V08' && model.passSequence.length) {
+        selectField(controls,'Vista',[['sequence','Secuencia de pases'],...(flags?.V08?[['density','Densidad de acciones']]:[])],
+          sequence?'sequence':'density',v=>{densityMode=v;selected='';page=0;stop();drawBody();});
       }
       controls.append(button('Restablecer','tac-quiet',()=>{filter.team='';filter.player='';filter.from=0;filter.to=model.limit;
         model=build(d,flags,options.duration,filter);selected='';page=0;stop();drawBody();}));
       if(model.truncated.has(key)) body.append(html('p','tac-hint','Se muestran hasta 2000 coincidencias. Reduce el intervalo para consultar otras.'));
       if(!currentList.length && key!=='V18') {
-        body.append(html('p','tac-empty','Ningún registro coincide con estos filtros.'));currentSVG=null;return;
+        body.append(html('p','tac-empty','Ningún registro coincide con estos filtros.'));currentSVG=null;restoreFocus();return;
       }
       if(!currentList.length) body.append(html('p','tac-empty','Ningún intervalo asignado coincide con estos filtros.'));
       const legend=html('div','tac-legend');
@@ -620,25 +858,51 @@ const ClipVisuals = (() => {
       if(key==='V18') {const item=html('span','tac-legend-item');item.append(html('i','tac-basis unknown'),document.createTextNode('Sin asignar'));legend.append(item);}
       body.append(legend);
       const metrics=html('div','tac-metrics');body.append(metrics);
-      const stage=html('div','tac-stage');body.append(stage);
+      const stage=html('div','tac-stage');if(['V01','V02','V05','V06','V08','V09','V10','V11','V12','V13','V14','V15'].includes(key)&&!sequence)stage.classList.add('tac-pitch');stage.tabIndex=-1;stage.setAttribute('aria-label','Gráfico');body.append(stage);
       const chartPages=html('div','tac-pages');body.append(chartPages);
-      const sampleBar=html('div','tac-sample-bar');
-      if(isSample()) body.append(sampleBar);
-      const progress=html('div','tac-progress');progress.setAttribute('aria-hidden','true');
-      const progressFill=html('span');progress.append(progressFill);body.append(progress);
-      const hint=html('p','tac-hint');hint.setAttribute('role','status');body.append(hint);
-      const inspector=html('div','tac-inspector');body.append(inspector);
+      const sampleKey=sequence || !['V03','V08','V17','V18'].includes(key);
+      const transport=html('div','tac-transport');
+      const hint=html('p','tac-hint');hint.setAttribute('role','status');
+      const inspector=html('div','tac-inspector');
+      if(sampleKey) body.insertBefore(transport,chartPages);
+      body.append(hint,inspector);
       const pageSize=key==='V04'||key==='V07'||key==='V16'?8:40;
-      const sampleKey=isSample(), aggregate=key==='V08'||key==='V17'||key==='V18';
       const pageCount=Math.max(1,Math.ceil(currentList.length/pageSize));page=Math.min(page,pageCount-1);
       const categoryCount=key==='V17'?Math.ceil(new Set(currentList.map(r=>r.r.type_id)).size/12):1;
       categoryPage=Math.min(categoryPage,Math.max(0,categoryCount-1));
-      const activate=r=>{
-        const focused=stage.contains(document.activeElement)?document.activeElement.getAttribute('aria-label'):null;
-        stop();selectedRecord=r;selected=recordKey(r);save();paint();
-        if(focused) [...stage.querySelectorAll('[aria-label]')].find(n=>n.getAttribute('aria-label')===focused)?.focus();
-      };
+      let slider, clock, sampleStatus, prev, next, playButton, check, loopCheck;
+      const clamp=t=>Math.max(filter.from,Math.min(filter.to,t));
+      function lookup(t, requested=-1) {
+        if(orderOnly)return currentList[Math.max(0,Math.min(currentList.length-1,Math.round(t)))]||null;
+        if(requested>=0)return currentList[requested]||null;
+        const last=currentList[currentList.length-1];
+        if(!last || t>Math.max(last.time,Number.isFinite(last.end)?last.end:last.time))return null;
+        for(let i=currentList.length-1;i>=0;i--) {
+          const r=currentList[i];
+          if(r.time<=t && (r.time>=filter.from || Number.isFinite(r.end) && r.end>=filter.from)) {
+            if(['V06','V11','V12','V13','V16'].includes(key)) {
+              const end=['V12','V13'].includes(key)?r.r.end_s:r.end;
+              if(Number.isFinite(end) && t>end)return null;
+            }
+            return r;
+          }
+        }
+        return null;
+      }
+      function indexBefore(t) {
+        for(let i=currentList.length-1;i>=0;i--)if(currentList[i].time<=t)return i;
+        return -1;
+      }
+      function activate(r) {
+        stop();selectedRecord=r;selected=recordKey(r);
+        if(sampleKey) {follow=false;cursor=orderOnly?currentList.indexOf(r):clamp(r.time);ordinal=currentList.indexOf(r);updateTransport();}
+        save();paint();
+      }
       function paint() {
+        const stageFocused=stage.contains(document.activeElement);
+        const inspectorFocused=inspector.contains(document.activeElement);
+        const focusKey=(stage.contains(document.activeElement)||inspector.contains(document.activeElement)||chartPages.contains(document.activeElement))
+          ? document.activeElement.dataset.focus || document.activeElement.getAttribute('aria-label') : null;
         const open=!!inspector.querySelector('.tac-record-list')?.open;
         metrics.replaceChildren();metrics.hidden=!['V12','V17'].includes(key);
         if(key==='V12' && selectedRecord) {
@@ -657,64 +921,221 @@ const ClipVisuals = (() => {
             sw.style.borderColor=palette[(i+2)%palette.length];item.append(sw,document.createTextNode(g.label));legend.append(item);
           });
         }
-        const visible=sampleKey||aggregate?currentList:currentList.slice(page*pageSize,(page+1)*pageSize);
-        currentSVG=draw(model,key,visible,selectedRecord,activate,categoryPage);stage.replaceChildren(currentSVG);
+        const past=sampleKey?currentList.filter((r,i)=>orderOnly?i<=ordinal:r.time<=cursor):currentList;
+        const single=['V12','V13','V14','V15'].includes(key);
+        const progressive=['V02','V03','V04','V06','V09','V10','V11'].includes(key)||sequence;
+        const windowStart=Math.max(0,Math.floor(Math.max(0,ordinal)/pageSize)*pageSize);
+        let visible=single?(selectedRecord?[selectedRecord]:[]):progressive&&sampleKey?past:
+          ['V07','V16'].includes(key)?currentList.slice(windowStart,windowStart+pageSize):currentList;
+        if(key==='V04'&&!options.exporting)visible=visible.slice(-12);
+        if(options.exporting && !['V03','V17','V18'].includes(key) && visible.length>200)
+          visible=visible.slice(-200);
+        const filteredNetwork=key==='V03'&&!sequence?network:null;
+        currentSVG=draw(model,key,filteredNetwork?visible.filter(r=>r.basis==='observed'&&r.ids.every(id=>filteredNetwork.has(id))):visible,
+          selectedRecord,activate,categoryPage,{sequence,network:filteredNetwork,motion:sampleKey,cursor,exporting:!!options.exporting,
+            records:options.exporting?currentList.filter(r=>r.time<=cursor).slice(-200):currentList,
+            interpolate:interpolation&&cameraConfirmed});
+        const existingSequence=stage.querySelector('.tac-sequence');
+        if(!sequence || !existingSequence)stage.replaceChildren();
+        if(sequence) {
+          if(!existingSequence) {
+            const list=html('ol','tac-sequence');
+            currentList.forEach((r,i)=>{
+              const row=html('li'), b=button('', 'tac-sequence-row',()=>goRecord(i));
+              b.dataset.focus='sequence-'+recordKey(r);
+              const a=r.r.from_player_id?playerName(model,r.r.from_player_id):'Origen desconocido';
+              const z=r.r.to_player_id?playerName(model,r.r.to_player_id):'Destino desconocido';
+              b.append(html('strong','',a+' → '+z),html('span','',
+                [Number.isFinite(r.time)?time(r.time):'Orden '+(i+1),teamName(model,r.team),outcomeNames[r.r.outcome]||'Resultado desconocido'].join(' · ')));
+              row.append(b);list.append(row);
+            });
+            stage.append(list);
+          }
+          for(const [i,b] of [...stage.querySelectorAll('.tac-sequence-row')].entries())
+            b.setAttribute('aria-pressed',String(currentList[i]===selectedRecord));
+        } else
+        if((key==='V14'||key==='V15') && selectedRecord) {
+          const r=selectedRecord, card=html('div','tac-comparison');
+          const entries=key==='V14'
+            ? [['Acción real declarada',r.r.actual],['Alternativa hipotética',r.r.alternative]]
+            : [['1 · Evento de origen',eventName(model,r.a)+' · '+time(r.a.time_s)+' · '+r.a.description],
+               ['2 · Evento relacionado',eventName(model,r.b)+' · '+time(r.b.time_s)+' · '+r.b.description]];
+          for(const [title,value] of entries) {
+            const part=html('div','tac-comparison-part');
+            part.append(html('strong','',title),html('p','',value));card.append(part);
+          }
+          if(key==='V15') card.append(html('p','tac-relation',r.r.relation));
+          const field=comparisonField(model,key,r);if(field)stage.append(field);
+          stage.append(card);
+        } else stage.append(currentSVG);
+        if(!sequence && ['V03','V05','V12','V13'].includes(key) && currentList.length) {
+          const ids=key==='V03'?[...filteredNetwork.keys()]:[...new Set(currentList.flatMap(r=>r.ids))]
+            .filter(id=>(!filter.team||playerTeams.get(id)===filter.team)&&(!filter.player||id===filter.player));
+          const roster=html('div','tac-roster');
+          for(const id of ids)roster.append(html('span','',
+            'J'+([...model.players.keys()].indexOf(id)+1)+' · '+playerName(model,id)+' · '+teamName(model,playerTeams.get(id))));
+          stage.append(roster);
+        }
+        if(key==='V17') {
+          const counts=new Map();
+          for(const r of currentList)counts.set(r.r.type_id,(counts.get(r.r.type_id)||0)+1);
+          const entries=[...counts].sort((a,b)=>b[1]-a[1]).slice(categoryPage*12,(categoryPage+1)*12);
+          const roster=html('div','tac-roster');
+          entries.forEach(([id,n],i)=>roster.append(html('span','',
+            'Tipo '+(categoryPage*12+i+1)+' · '+(model.types.get(id)?.label||'Evento')+' · '+n)));
+          stage.append(roster);
+        }
+        if(['V07','V16'].includes(key)) {
+          const roster=html('div','tac-roster');
+          currentList.forEach((r,i)=>roster.append(html('span','',
+            (key==='V16'?'Evidencia ':'Evento ')+(i+1)+' · '+describe(model,key,r))));
+          stage.append(roster);
+        }
         chartPages.replaceChildren();
         if(categoryCount>1) {
-          const prev=button('Tipos anteriores','tac-quiet',()=>{categoryPage--;paint();});
-          const next=button('Tipos siguientes','tac-quiet',()=>{categoryPage++;paint();});
+          const prev=button('Tipos anteriores','tac-quiet',()=>{categoryPage--;paint();save();});
+          const next=button('Tipos siguientes','tac-quiet',()=>{categoryPage++;paint();save();});
           prev.disabled=categoryPage===0;next.disabled=categoryPage===categoryCount-1;
           chartPages.append(prev,html('span','',categoryPage+1+' / '+categoryCount),next);
         }
         stage.onpointerover=e=>{const t=e.target.closest?.('[aria-label]');if(t&&t!==currentSVG)hint.textContent=t.getAttribute('aria-label');};
         stage.onfocusin=e=>{const t=e.target.closest?.('[aria-label]');if(t&&t!==currentSVG)hint.textContent=t.getAttribute('aria-label');};
-        hint.textContent=selectedRecord?describe(model,key,selectedRecord):'';
-        renderSample();renderInspector();
+        hint.textContent=sampleKey?'':selectedRecord?describe(model,key,selectedRecord):'';
+        renderInspector();
         if(open) inspector.querySelector('.tac-record-list').open=true;
-      }
-      function renderSample() {
-        if(!sampleKey)return;
-        sampleBar.replaceChildren();
-        const l=html('label','','Registro mostrado'), s=html('select');
-        currentList.forEach((r,i)=>s.append(new Option(time(r.time)+' · '+r.id,String(i))));
-        s.value=String(Math.max(0,currentList.indexOf(selectedRecord)));
-        s.addEventListener('change',()=>{stop();selectedRecord=currentList[Number(s.value)];selected=recordKey(selectedRecord);
-          save();paint();sampleBar.querySelector('select')?.focus({preventScroll:true});});
-        l.append(s);sampleBar.append(l);
-        if(['V01','V05','V12','V13'].includes(key)) {
-          const anim=button(playing?'Pausar muestras':'Animar muestras','tac-quiet',()=>{
-            if(playing){stop();renderSample();return;}
-            if(new Set(currentList.map(r=>r.time)).size<2)return;
-            playing=true;started=performance.now();offset=selectedRecord?.time||currentList[0].time;
-            const step=()=>{
-              if(!playing)return;
-              const t=offset+(performance.now()-started)/1000;
-              const r=[...currentList].reverse().find(x=>x.time<=t)||currentList[0];
-              if(r!==selectedRecord){selectedRecord=r;selected=recordKey(r);save();paint();}
-              const next=currentList.find(x=>x.time>t);
-              if(!next){stop();renderSample();return;}
-              animation=setTimeout(step,Math.max(10,(next.time-t)*1000));
-            };animation=setTimeout(step,10);renderSample();
-          });
-          anim.disabled=new Set(currentList.map(r=>r.time)).size<2;sampleBar.append(anim);
-          const l2=html('label','tac-check'), check=html('input');check.type='checkbox';check.checked=follow;
-          check.disabled=!options.verified?.();check.addEventListener('change',()=>{follow=check.checked;});
-          l2.append(check,document.createTextNode('Seguir vídeo'));sampleBar.append(l2);
+        if(focusKey) {
+          const match=[...shell.querySelectorAll('[data-focus], [aria-label]')].find(n=>n.dataset.focus===focusKey||n.getAttribute('aria-label')===focusKey);
+          if(match) match.focus({preventScroll:true});
+          else if(stageFocused) stage.focus({preventScroll:true});
+          else if(inspectorFocused && sampleKey) slider.focus({preventScroll:true});
         }
       }
+      function updateTransport() {
+        if(!sampleKey)return;
+        slider.value=String(orderOnly?Math.max(0,ordinal):clamp(cursor));
+        clock.textContent=orderOnly?(ordinal+1)+' de '+currentList.length:
+          time(cursor)+' / '+time(model.limit)+' · '+(selectedRecord?currentList.indexOf(selectedRecord)+1:'—')+' de '+currentList.length;
+        check.checked=follow && !!options.verified?.();
+        playButton.textContent=playing?'Ⅱ Pausar':'▶ Reproducir';
+        prev.disabled=ordinal<0 || (ordinal===0 && (orderOnly || cursor<=currentList[0].time));
+        next.disabled=ordinal>=currentList.length-1;
+        sampleStatus.textContent=orderOnly?'Orden del informe · sin tiempos disponibles.':
+          cursor<filter.from||cursor>filter.to?'Fuera del intervalo filtrado.':selectedRecord
+          ? 'Último registro '+time(selectedRecord.time)+(cursor>selectedRecord.time?' · desfase '+time(cursor-selectedRecord.time):' · instante registrado')+' · '+(basisNames[selectedRecord.basis]||'')
+          : 'Sin registro válido en este instante.';
+      }
+      function setCursor(t,requested=-1) {
+        const oldCursor=cursor;cursor=t;
+        const r=lookup(t,requested), old=selectedRecord;
+        ordinal=orderOnly?Math.round(t):requested>=0?requested:indexBefore(t);
+        selectedRecord=r;selected=r?recordKey(r):'';
+        if(r!==old || (['V01','V05'].includes(key) &&
+          (interpolation&&cameraConfirmed || (old?.time===oldCursor)!==(r?.time===t)))) paint();
+        updateTransport();
+      }
+      function manual(t,requested=-1) {
+        stop();follow=false;setCursor(orderOnly?t:clamp(t),requested);save();
+      }
+      function goRecord(i) {
+        if(i<0||i>=currentList.length)return;
+        manual(orderOnly?i:currentList[i].time,i);
+      }
+      function startPlayback() {
+        if(playing) {stop();updateTransport();save();return;}
+        follow=false;
+        const end=orderOnly?currentList.length-1:filter.to;
+        if(cursor>=end) setCursor(orderOnly?0:filter.from,orderOnly?0:-1);
+        playing=true;started=performance.now();offset=orderOnly?Math.max(0,ordinal):clamp(cursor);updateTransport();save();
+        let lastPaint=0;
+        const step=()=>{
+          if(!playing)return;
+          const t=Math.min(end,offset+(performance.now()-started)/1000);
+          if(!interpolation || !cameraConfirmed || performance.now()-lastPaint>=33 || t>=end) {
+            setCursor(orderOnly?Math.floor(t):t);lastPaint=performance.now();
+          }
+          if(t>=end) {
+            if(loop && end>(orderOnly?0:filter.from)) {
+              started=performance.now();offset=orderOnly?0:filter.from;setCursor(offset);
+            } else {stop();updateTransport();save();return;}
+          }
+          animation=requestAnimationFrame(step);
+        };
+        animation=requestAnimationFrame(step);
+      }
+      if(sampleKey) {
+        cursor=orderOnly?Math.max(0,Math.min(currentList.length-1,Number.isFinite(cursor)?cursor:0)):clamp(cursor);
+        selectedRecord=lookup(cursor);ordinal=orderOnly?Math.round(cursor):indexBefore(cursor);
+        selected=selectedRecord?recordKey(selectedRecord):'';
+        const actions=html('div','tac-transport-actions');
+        prev=button('‹ Anterior registro','tac-quiet',()=>goRecord(orderOnly?ordinal-1:
+          ordinal>=0&&cursor>currentList[ordinal].time?ordinal:ordinal-1));
+        playButton=button('▶ Reproducir','tac-quiet',startPlayback);
+        next=button('Siguiente registro ›','tac-quiet',()=>goRecord(ordinal+1));
+        const restart=button('Reiniciar','tac-quiet',()=>manual(orderOnly?0:filter.from,orderOnly?0:-1));
+        const label=html('label','tac-check'), followText=document.createTextNode('Seguir vídeo');
+        check=html('input');check.type='checkbox';check.disabled=orderOnly||!options.verified?.();
+        check.addEventListener('change',()=>{stop();follow=check.checked;if(follow)setCursor(options.currentTime?.()||0);updateTransport();save();});
+        label.append(check,followText);actions.append(prev,playButton,next,restart,label);
+        const loopLabel=html('label','tac-check');loopCheck=html('input');loopCheck.type='checkbox';loopCheck.checked=loop;
+        loopCheck.addEventListener('change',()=>{loop=loopCheck.checked;save();});
+        loopLabel.append(loopCheck,document.createTextNode('Bucle'));actions.append(loopLabel);
+        slider=html('input','tac-slider');slider.type='range';slider.min=String(orderOnly?0:filter.from);
+        slider.max=String(orderOnly?Math.max(0,currentList.length-1):filter.to);slider.step=orderOnly?'1':'any';
+        slider.setAttribute('aria-label',orderOnly?'Orden del registro':'Tiempo del gráfico');
+        slider.addEventListener('input',()=>manual(Number(slider.value)));
+        const pointerTime=e=>{
+          const box=slider.getBoundingClientRect(), fraction=Math.max(0,Math.min(1,(e.clientX-box.left-8)/Math.max(1,box.width-16)));
+          manual(orderOnly?Math.round(fraction*(currentList.length-1)):filter.from+fraction*(filter.to-filter.from));
+        };
+        slider.addEventListener('pointerdown',e=>{
+          if(e.button!==0)return;
+          e.preventDefault();slider.focus({preventScroll:true});slider.setPointerCapture(e.pointerId);pointerTime(e);
+        });
+        slider.addEventListener('pointermove',e=>{if(slider.hasPointerCapture(e.pointerId))pointerTime(e);});
+        slider.addEventListener('pointerup',e=>{if(slider.hasPointerCapture(e.pointerId))slider.releasePointerCapture(e.pointerId);});
+        const ticks=html('div','tac-ticks');
+        const tickButton=(label,fraction,action,cls='')=>{
+          const tick=button(label,'tac-tick-button '+cls,action);tick.style.left=(100*fraction)+'%';tick.title=label;
+          tick.setAttribute('aria-label',label);tick.textContent='';ticks.append(tick);
+        };
+        currentList.forEach((r,i)=>{
+          const f=orderOnly?i/Math.max(1,currentList.length-1):(r.time-filter.from)/(filter.to-filter.from||1);
+          if(f>=0&&f<=1)tickButton(orderOnly?'Registro '+(i+1):'Registro · '+time(r.time),f,()=>goRecord(i));
+        });
+        if(!orderOnly)for(const e of model.events.values())if(e.time_s>=filter.from && e.time_s<=filter.to)
+          tickButton('Evento · '+time(e.time_s),(e.time_s-filter.from)/(filter.to-filter.from||1),()=>manual(e.time_s),'tac-event-tick');
+        clock=html('span','tac-transport-clock');
+        sampleStatus=html('p','tac-hint');sampleStatus.setAttribute('role','status');
+        transport.append(actions,slider,ticks,clock,sampleStatus);
+        if(['V01','V05'].includes(key)) {
+          const motion=html('div','tac-motion-options');
+          const addCheck=(name,checked,change)=>{
+            const l=html('label','tac-check'), c=html('input');c.type='checkbox';c.checked=checked;
+            c.addEventListener('change',()=>change(c.checked));l.append(c,document.createTextNode(name));motion.append(l);return c;
+          };
+          const confirm=addCheck('Confirmo cámara continua en los tramos seleccionados',cameraConfirmed,v=>{
+            cameraConfirmed=v;if(!v)interpolation=false;interp.checked=interpolation;interp.disabled=!v;paint();save();
+          });
+          const interp=addCheck('Interpolación visual opcional',interpolation,v=>{interpolation=v&&cameraConfirmed;paint();save();});
+          interp.disabled=!cameraConfirmed;transport.append(motion);
+          transport.append(html('p','tac-hint','Solo entre muestras observadas con evidencia y posesión comunes, escala y velocidad compatibles. Sin extrapolación.'));
+        }
+        updateTransport();
+      }
       function renderInspector() {
-        inspector.replaceChildren();
+        inspector.querySelector('.tac-selection')?.remove();
         if(selectedRecord) {
           const info=html('div','tac-selection');
-          info.append(html('strong','','Registro seleccionado'),html('p','',describe(model,key,selectedRecord)));
+          info.append(html('strong','','Selección'),html('p','',describe(model,key,selectedRecord)));
           const actions=html('div','tac-actions');
-          const jump=button('Ir a '+time(selectedRecord.time),'tac-quiet',()=>seek(selectedRecord.time));
+          const jump=button(Number.isFinite(selectedRecord.time)?'Ir a '+time(selectedRecord.time):'Sin tiempo de vídeo','tac-quiet',()=>seek(selectedRecord.time));
+          jump.dataset.focus='video-action';
           jump.disabled=!canSeek(selectedRecord.time);actions.append(jump);
-          if(key==='V14') info.append(html('p','tac-hypothesis','La alternativa es hipotética.'));
+          if(key==='V16' && options.evidence) {
+            actions.append(button('Ver evidencia','tac-quiet',()=>showEvidence(selectedRecord.r.id)));
+          }
           if(key==='V15') {
             info.append(html('p','tac-hypothesis','La relación requiere interpretación.'));
-            for(const e of [selectedRecord.a,selectedRecord.b])
-              info.append(html('p','tac-hint',time(e.time_s)+' · '+eventName(model,e)+' · '+e.description));
           }
           if(key==='V14') {
             const e=model.events.get(selectedRecord.r.event_id);
@@ -724,22 +1145,37 @@ const ClipVisuals = (() => {
           if(key==='V17') info.append(html('p','tac-hint','Cobertura · '+(d.metadata?.coverage||'No comunicada.')));
           if(key==='V13') info.append(html('p','tac-hint',selectedRecord.r.groups.map(g=>g.label+' · '+g.player_ids.map(id=>playerName(model,id)).join(', ')).join(' / ')));
           if(key==='V12') info.append(html('p','tac-hint','Recuentos limitados a jugadores identificados en la región y la instantánea.'));
-          info.append(actions);inspector.append(info);
+          const relatedEvents=[selectedRecord.r.event_id,selectedRecord.a?.id,selectedRecord.b?.id].filter(Boolean);
+          const evidenceIds=[...new Set([...(selectedRecord.r.evidence_ids||[]),
+            ...relatedEvents.flatMap(id=>model.events.get(id)?.evidence_ids||[]),
+            ...rows(d,'evidence').filter(e=>(e.event_ids||[]).some(id=>relatedEvents.includes(id))).map(e=>e.id)])];
+          if(options.evidence)for(const id of evidenceIds) {
+            const link=button('Ver evidencia','tac-quiet',()=>showEvidence(id));
+            link.dataset.focus='evidence-'+id;actions.append(link);
+          }
+          info.append(actions);inspector.prepend(info);
+        }
+        const existing=inspector.querySelector('.tac-records');
+        if(existing) {
+          for(const b of existing.querySelectorAll('.tac-record'))
+            b.setAttribute('aria-pressed',String(b.dataset.focus==='record-'+(selectedRecord?recordKey(selectedRecord):'')));
+          return;
         }
         const list=html('div','tac-records');
         const n=Math.ceil(currentList.length/pageSize);
         const slice=currentList.slice(page*pageSize,(page+1)*pageSize);
-        const details=html('details','tac-record-list');details.append(html('summary','','Registros de la muestra ('+currentList.length+')'));
+        const details=html('details','tac-record-list'), summary=html('summary','','Registros de la muestra ('+currentList.length+')');
+        summary.dataset.focus='records-summary';details.append(summary);
         const grid=html('div','tac-record-grid');
         for(const r of slice) {
-          const b=button(time(r.time)+' · '+describe(model,key,r).split(' · ').slice(-1)[0].slice(0,70),'tac-record',()=>{
-            stop();selectedRecord=r;selected=recordKey(r);save();paint();
-            inspector.querySelector('.tac-record[aria-pressed=true]')?.focus({preventScroll:true});
-          });b.setAttribute('aria-pressed',String(r===selectedRecord));grid.append(b);
+          const b=button(describe(model,key,r),'tac-record',()=>activate(r));
+          b.dataset.focus='record-'+recordKey(r);
+          b.setAttribute('aria-pressed',String(r===selectedRecord));grid.append(b);
         }
         details.append(grid);list.append(details);
         if(n>1) {
-          const movePage=delta=>{stop();page+=delta;selected=recordKey(currentList[page*pageSize]);drawBody();};
+          const movePage=delta=>{stop();page+=delta;const i=page*pageSize;selected=recordKey(currentList[i]);
+            if(sampleKey)manual(orderOnly?i:currentList[i].time,i);drawBody();save();};
           const pages=html('div','tac-pages'),prev=button('Anterior','tac-quiet',()=>movePage(-1)),
             next=button('Siguiente','tac-quiet',()=>movePage(1));
           prev.disabled=page===0;next.disabled=page===n-1;
@@ -747,19 +1183,15 @@ const ClipVisuals = (() => {
         }
         inspector.append(list);
       }
-      function sync(t) {
-        if(!Number.isFinite(t))return;
-        progressFill.style.width=(model.limit?Math.max(0,Math.min(100,t/model.limit*100)):0)+'%';
-      }
-      sync(lastTime);paint();
       shell._tacSync=t=>{
-        sync(t);
-        if(!isSample()||!follow||!options.verified?.()||playing||!['V01','V05','V12','V13'].includes(key))return;
-        const r=[...currentList].reverse().find(x=>x.time<=t);
-        if(r && r!==selectedRecord) {selectedRecord=r;selected=recordKey(r);save();paint();}
+        if(!Number.isFinite(t)||!sampleKey)return;
+        if(follow && options.verified?.() && !playing) {setCursor(t);save(false);}
       };
-      shell._tacSync(lastTime);
+      if(sampleKey && follow && options.verified?.()) setCursor(lastTime);
+      paint();
+      restoreFocus();
     }
+
     function toggleExpand() {
       expanded=!expanded;
       if(expanded && typeof HTMLDialogElement!=='undefined' && HTMLDialogElement.prototype.showModal) {
@@ -770,14 +1202,67 @@ const ClipVisuals = (() => {
       } else if(!expanded && dialog) {
         dialog.close();host.append(shell);dialog.remove();dialog=null;
       } else shell.classList.toggle('tac-expanded',expanded);
-      stop();drawBody();
-      shell.querySelector('.tac-chart-head button')?.focus();
+      const expand=shell.querySelector('.tac-chart-head button');
+      if(expand) {expand.textContent=expanded?'Cerrar ampliación':'Ampliar';expand.focus({preventScroll:true});}
     }
     shell.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded){e.preventDefault();toggleExpand();}});
     shell.clipChartExport=()=>serializeSVG(currentSVG);
     navDraw();drawBody();
     host.dispatchEvent(new CustomEvent('clip-chart-ready',{bubbles:true,detail:{getId:()=>key,getSVG:()=>shell.clipChartExport()}}));
-    return {available:available.map(id=>({id,name:names[id]})), snapshot(){
+    return {available:available.map(id=>({id,name:names[id]})), snapshots(ids) {
+      const out=[];
+      for(const id of ids) {
+        if(!available.includes(id))throw Error('Vista no disponible');
+        const seq=(id==='V03'&&(!baseModel.passSequence.every(r=>Number.isFinite(r.time))||!passNetwork(baseModel.passSequence,d)))||
+          id==='V08'&&baseModel.passSequence.length;
+        const records=seq?baseModel.passSequence:baseModel.data[id];
+        const ts=[...new Set(records.map(r=>r.time).filter(Number.isFinite))];
+        const temporal=id!=='V17' && !(id==='V03'&&!seq) && !(id==='V08'&&!seq);
+        const modes=id==='V08'&&seq&&flags?.V08?['sequence','density']:[''];
+        for(const mode of modes) {
+          const ordered=!!seq && records.some(r=>!Number.isFinite(r.time));
+          const moments=temporal&&mode!=='density'&&ordered?[...new Set([0,Math.floor((records.length-1)/2),records.length-1])]:
+            temporal&&mode!=='density'&&ts.length?[...new Set([ts[0],ts[Math.floor((ts.length-1)/2)],ts[ts.length-1]])]:[null];
+          for(const t of moments) {
+            const target=html('div'), saved={key:id,cursor:t??0,follow:false,densityMode:mode};
+            const visual=render(target,d,flags,{duration:options.duration,saved,exporting:true,model:baseModel});
+            const snap=visual?.snapshot();visual?.dispose();
+            if(!snap)throw Error('No se pudo representar una vista');
+            out.push({id,svg:snap.svg,note:[names[id],mode==='density'?'Densidad':seq?'Secuencia':'',
+              t===null?(id==='V17'?'Tipos 1–12':'Vista completa'):ordered?'Orden '+(t+1)+' de '+records.length:'Instante '+time(t),'Todos los equipos y jugadores',
+              'Muestras originales; sin interpolación. Históricos de hasta 200 registros por imagen; datos completos en el documento nativo'
+              ].filter(Boolean).join(' · ').slice(0,500)});
+          }
+        }
+      }
+      if(ids.includes('V17')) {
+        const total=new Set(baseModel.data.V17.map(r=>r.r.type_id)).size, pages=Math.ceil(total/12);
+        let p=1;
+        for(;p<pages && out.length<71;p++) {
+          const target=html('div'), saved={key:'V17',categoryPage:p,follow:false};
+          const visual=render(target,d,flags,{duration:options.duration,saved,exporting:true,model:baseModel});
+          const snap=visual?.snapshot();visual?.dispose();
+          if(!snap)throw Error('No se pudo representar una vista');
+          out.push({id:'V17',svg:snap.svg,note:'Eventos y cobertura · Tipos '+(p*12+1)+'–'+Math.min(total,(p+1)*12)});
+        }
+        if(p<pages) {
+          const first=out.find(c=>c.id==='V17');
+          if(first)first.note+=' · Tipos restantes en el documento nativo';
+        }
+      }
+      if(ids.includes(key)) {
+        const target=html('div');
+        const visual=render(target,d,flags,{duration:options.duration,model:baseModel,exporting:true,
+          saved:{key,filter:{...filter},cursor,follow:false,densityMode,selected,page,categoryPage}});
+        const snap=visual?.snapshot();visual?.dispose();
+        if(snap)out.push({id:key,svg:snap.svg,note:['Vista seleccionada',names[key],
+          filter.team&&teamName(model,filter.team),filter.player&&playerName(model,filter.player),
+          time(filter.from)+' – '+time(filter.to),
+          currentList.some(r=>!Number.isFinite(r.time))?'Orden '+(ordinal+1)+' de '+currentList.length:'Cursor '+time(cursor)
+          ].filter(Boolean).join(' · ').slice(0,500)});
+      }
+      return out;
+    }, viewState(){save(false);return JSON.parse(JSON.stringify(saved));}, snapshot(){
       const svg=shell.clipChartExport();
       if(!svg) return null;
       const note=['Vista '+key,filter.team&&'Equipo '+filter.team,filter.player&&'Jugador '+filter.player,
@@ -785,7 +1270,7 @@ const ClipVisuals = (() => {
         'Página '+(page+1),'Tipos '+(categoryPage+1)].filter(Boolean).join(' · ');
       return {id:key,svg,note:note.slice(0,500)};
     },sync(t){lastTime=t;if(shell.isConnected)shell._tacSync?.(t);},dispose(){
-      stop();narrowQuery.removeEventListener('change',resizeFilters);
+      stop();
       if(dialog){dialog.close();dialog.remove();dialog=null;}shell.remove();
     }};
   }

@@ -1,5 +1,6 @@
 """Local Clips exports. SVG and text are treated as untrusted input."""
 import os
+import math
 from pathlib import Path
 import re
 import shutil
@@ -18,8 +19,8 @@ ATTRS = {'viewBox','x','y','x1','y1','x2','y2','cx','cy','r','rx','width','heigh
          'font-size','font-family','font-weight','text-anchor','d'}
 NUM = r'-?(?:\d+(?:\.\d*)?|\.\d+)'
 MAX_SVG = 2_000_000
-MAX_CHARTS = 18
-FORMATS = {'pdf', 'report', 'extra', 'png', 'svg', 'original', 'json'}
+MAX_CHARTS = 72
+FORMATS = {'pdf', 'report', 'extra', 'png', 'svg', 'original', 'json', 'charts_png', 'charts_svg'}
 
 
 def safe_svg(value):
@@ -215,26 +216,59 @@ def pdf_report(section, charts, path, cancelled=lambda: False):
             render, w, h = _graphics(chart['svg'])
             scale = min(499 / w, 540 / h)
             if y + h * scale + 55 > 790: new_page()
-            paragraph(chart['id'] + ' · Visualización', 16, True)
+            paragraph(chart['note'].split(' · ', 1)[0] or 'Visualización', 16, True)
             render(cr, 48, y, w * scale, h * scale)
             y += h * scale + 12
-            paragraph(chart['note'], 9)
+            paragraph(chart['note'] + ' · Referencia técnica ' + chart['id'], 9)
         if not charts: paragraph('No se seleccionaron visualizaciones para este PDF.', 9)
         footer()
     finally:
         surface.finish()
 
 
-def validate_charts(charts, available):
-    if not isinstance(charts, list) or len(charts) > MAX_CHARTS: raise ValueError('Invalid charts')
+def validate_charts(charts, available, *, snapshots=False):
+    if not isinstance(charts, list) or len(charts) > (MAX_CHARTS if snapshots else 18): raise ValueError('Invalid charts')
     seen = set()
     for c in charts:
         if not isinstance(c, dict) or set(c) != {'id', 'svg', 'note'}: raise ValueError('Invalid chart')
-        if c['id'] not in available or c['id'] in seen: raise ValueError('Unavailable chart')
         if not isinstance(c['note'], str) or len(c['note']) > 500 or any(ord(x) < 32 for x in c['note']):
             raise ValueError('Invalid chart note')
-        safe_svg(c['svg']); seen.add(c['id'])
+        if not isinstance(c['id'], str) or c['id'] not in available: raise ValueError('Unavailable chart')
+        identity = (c['id'], c['note']) if snapshots else c['id']
+        if identity in seen: raise ValueError('Duplicate chart')
+        safe_svg(c['svg']); seen.add(identity)
     return charts
+
+
+def validate_view_state(value, advanced):
+    """Bound presentation settings separately from the unchanged tactical contract."""
+    if value is None: return None
+    fields = {'key','filter','selected','cursor','follow','loop','interpolation','cameraConfirmed','densityMode','page','categoryPage'}
+    if not isinstance(value, dict) or set(value) != fields: raise ValueError('Invalid view state')
+    from .clip_contract import COLLECTIONS, VISUALIZATIONS
+    if value['key'] not in VISUALIZATIONS or value['densityMode'] not in ('','sequence','density'):
+        raise ValueError('Invalid view')
+    if any(type(value[k]) is not bool for k in ('follow','loop','interpolation','cameraConfirmed')):
+        raise ValueError('Invalid view options')
+    if any(type(value[k]) is not int or not 0 <= value[k] <= 10000 for k in ('page','categoryPage')):
+        raise ValueError('Invalid view page')
+    def seconds(n): return type(n) in (int,float) and math.isfinite(n) and 0 <= n <= 86400
+    f = value['filter']
+    if not isinstance(f, dict) or set(f) != {'team','player','from','to'}:
+        raise ValueError('Invalid view filter')
+    if (f['team'] not in {'',*(r['id'] for r in advanced.get('teams') or [])} or
+        f['player'] not in {'',*(r['id'] for r in advanced.get('players') or [])} or
+        not seconds(f['from']) or not seconds(f['to']) or f['from'] > f['to'] or not seconds(value['cursor'])):
+        raise ValueError('Invalid view range')
+    selected = value['selected']
+    if not isinstance(selected, str) or len(selected) > 160: raise ValueError('Invalid selection')
+    if selected:
+        parts = selected.split('@')
+        ids = {r['id'] for group in COLLECTIONS for r in advanced.get(group) or []}
+        if (len(parts) != 3 or parts[0] not in ids or parts[2] and parts[2] not in ids or
+            not re.fullmatch(r'(?:[0-9.eE+\-]+|undefined|null)', parts[1])):
+            raise ValueError('Invalid selection')
+    return value
 
 
 class ClipExport:
@@ -257,7 +291,7 @@ class ClipExport:
             self.status = 'Cancelando exportación…'
             return True
 
-    def start(self, output, document, choices, charts, pdf_charts, source, credential=None):
+    def start(self, output, document, choices, charts, pdf_charts, source, credential=None, view_state=None):
         output = Path(output)
         if not choices or len(set(choices)) != len(choices) or not set(choices) <= FORMATS:
             raise ValueError('Invalid export selection')
@@ -270,14 +304,14 @@ class ClipExport:
             try:
                 fd = os.dup(source['fd']) if source else None
                 threading.Thread(target=self._run, args=(output, document, choices, charts, pdf_charts,
-                    source, fd, credential), daemon=True).start()
+                    source, fd, credential, view_state), daemon=True).start()
             except Exception:
                 if fd is not None: os.close(fd)
                 self.busy = False
                 raise
             return True
 
-    def _run(self, output, document, choices, charts, pdf_charts, source, fd, credential):
+    def _run(self, output, document, choices, charts, pdf_charts, source, fd, credential, view_state):
         def cancelled(): return self.cancel_event.is_set()
         def check():
             if cancelled(): raise ValueError('Cancelled')
@@ -286,6 +320,8 @@ class ClipExport:
         try:
             section = document['current']['report']['sections'][0]
             count = len(choices)
+            batch = bool({'charts_png', 'charts_svg'} & set(choices))
+            if batch: count = max(2, count)
             if count > 1: count = 2
             # Reserve space for staged files and, when needed, the ZIP itself.
             required = 64 * 1024**2 + (source['identity']['size'] if 'original' in choices else 0)
@@ -308,6 +344,30 @@ class ClipExport:
                 if 'extra' in choices: write(add('respuesta.md'), (extra + '\n').encode())
                 if 'json' in choices: write(add('tecnico.json'), encode_archive(document, credential))
                 if 'svg' in choices: write(add('grafico.svg'), safe_svg(charts[0]['svg'])[0])
+                if batch:
+                    import json
+                    from .clip_contract import visualization_availability
+                    manifest = {'format': 'clips-visualizaciones', 'version': 1,
+                                'note': 'Imágenes estáticas de muestras seleccionadas. El documento nativo conserva los datos y filtros reproducibles.',
+                                'view_state': view_state,
+                                'snapshots': []}
+                    flags = visualization_availability(
+                        section['advanced_clip'], section.get('duration_s')) if section.get('advanced_clip') else {}
+                    manifest['unavailable'] = {k: ('Escala desconocida' if k == 'V04' and
+                        (section.get('advanced_clip', {}).get('coordinate_system') or {}).get('scale') == 'unknown'
+                        else 'Evidencia insuficiente') for k, v in flags.items() if not v}
+                    if flags.get('V03') and section['advanced_clip'].get('passes'):
+                        manifest['unavailable'].pop('V08', None)
+                    for i, chart in enumerate(pdf_charts, 1):
+                        check()
+                        stem = 'vista-%s-%02d' % (chart['id'], i)
+                        entry = {'id': chart['id'], 'note': chart['note'], 'files': []}
+                        if 'charts_svg' in choices:
+                            name = stem + '.svg'; write(add(name), safe_svg(chart['svg'])[0]); entry['files'].append(name)
+                        if 'charts_png' in choices:
+                            name = stem + '.png'; png_chart(chart['svg'], add(name)); entry['files'].append(name)
+                        manifest['snapshots'].append(entry)
+                    write(add('vistas.json'), (json.dumps(manifest, ensure_ascii=False, indent=2)+'\n').encode())
                 if 'png' in choices:
                     if credential and credential.redact(charts[0]['svg']) != charts[0]['svg']: raise ValueError('Credential in chart')
                     png_chart(charts[0]['svg'], add('grafico.png'))
