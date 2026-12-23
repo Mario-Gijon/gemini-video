@@ -745,16 +745,43 @@ const ClipVisuals = (() => {
       if(notify && shell.isConnected) shell.dispatchEvent(new CustomEvent('clip-chart-change',{bubbles:true}));
     }
     function stop() {playing=false;if(animation!==null)cancelAnimationFrame(animation);animation=null;}
+    // WebKit can clamp the scroll offset during replaceChildren(), before the
+    // replacement chart has its final height. Restore after layout and focus,
+    // keeping the interacted control at its previous viewport position when possible.
+    // Synchronous and local to redraws: never intercept manual or explicit navigation.
+    let preservingScroll=false;
+    function preserveScroll(action, anchor=document.activeElement) {
+      const scroll=shell.closest('.tac-dialog')||shell.closest('.workspace');
+      if(!scroll||options.exporting||preservingScroll)return action();
+      const oldScroll=scroll.scrollTop, bounds=scroll.getBoundingClientRect();
+      const rect=anchor&&shell.contains(anchor)?anchor.getBoundingClientRect():null;
+      const visible=rect&&rect.bottom>bounds.top&&rect.top<bounds.bottom;
+      const focusKey=visible?anchor.dataset.focus:null;
+      const ariaKey=visible?anchor.getAttribute('aria-label'):null;
+      preservingScroll=true;
+      try {return action();}
+      finally {
+        const replacement=visible&&(anchor.isConnected&&shell.contains(anchor)?anchor:
+          [...shell.querySelectorAll('[data-focus], [aria-label]')].find(n=>
+            focusKey?n.dataset.focus===focusKey:ariaKey&&n.getAttribute('aria-label')===ariaKey));
+        // Read the final geometry first so WebKit completes its reflow/clamping.
+        const finalTop=replacement?replacement.getBoundingClientRect().top:NaN;
+        const max=Math.max(0,scroll.scrollHeight-scroll.clientHeight);
+        const wanted=Number.isFinite(finalTop)?scroll.scrollTop+finalTop-rect.top:oldScroll;
+        scroll.scrollTop=Math.max(0,Math.min(max,wanted));
+        preservingScroll=false;
+      }
+    }
     function navDraw() {
       nav.replaceChildren();tabs.replaceChildren();
       groups.forEach(([name,keys],i)=>{
-        const b=button(name,'tac-group',()=>{group=i;const next=keys.find(k=>available.includes(k));if(next)choose(next);else navDraw();
-          nav.querySelector('[data-focus="group-'+i+'"]')?.focus({preventScroll:true});});
+        const b=button(name,'tac-group',()=>{const next=keys.find(k=>available.includes(k));
+          if(next)choose(next,b,i);});
         b.dataset.focus='group-'+i;b.disabled=!keys.some(k=>available.includes(k));
         b.setAttribute('aria-pressed',String(i===group));nav.append(b);
       });
       for(const k of groups[group][1]) {
-        const b=button(k==='V08'&&model.passSequence.length?'Secuencia de pases':names[k],'tac-tab',()=>choose(k));
+        const b=button(k==='V08'&&model.passSequence.length?'Secuencia de pases':names[k],'tac-tab',()=>choose(k,b));
         b.dataset.focus='chart-'+k;b.disabled=!available.includes(k);b.setAttribute('aria-pressed',String(k===key));
         if(b.disabled) {
           b.title=k==='V04' && !['known','assumed'].includes(d.coordinate_system?.scale)
@@ -764,16 +791,21 @@ const ClipVisuals = (() => {
         tabs.append(b);
       }
     }
-    function choose(k) {
+    function choose(k,anchor,focusGroup=null) {
       if(!available.includes(k))return;
-      stop();key=k;group=rootGroup(k);selected='';page=0;categoryPage=0;filter.team='';filter.player='';navDraw();drawBody();
-      tabs.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+      preserveScroll(()=>{
+        stop();key=k;group=rootGroup(k);selected='';page=0;categoryPage=0;filter.team='';filter.player='';navDraw();drawBody();
+        const active=focusGroup===null?tabs.querySelector('[aria-pressed=true]'):
+          nav.querySelector('[data-focus="group-'+focusGroup+'"]');
+        active?.focus({preventScroll:true});
+      },anchor);
     }
     function recordKey(r) {return r.id+'@'+r.time+'@'+(r.snap?.id||'');}
     function canSeek(t) {return !!options.canSeek?.(t);}
     function seek(t) {if(canSeek(t)){if(dialog)toggleExpand();options.seek?.(t);}}
     function showEvidence(id) {if(dialog)toggleExpand();options.evidence?.(id);}
-    function drawBody() {
+    function drawBody() {return preserveScroll(drawBodyContents);}
+    function drawBodyContents() {
       const focusKey=body.contains(document.activeElement)?document.activeElement.dataset.focus:null;
       const restoreFocus=()=>{if(focusKey) body.querySelectorAll('[data-focus]').forEach(n=>{
         if(n.dataset.focus===focusKey)n.focus({preventScroll:true});
@@ -898,7 +930,8 @@ const ClipVisuals = (() => {
         if(sampleKey) {follow=false;cursor=orderOnly?currentList.indexOf(r):clamp(r.time);ordinal=currentList.indexOf(r);updateTransport();}
         save();paint();
       }
-      function paint() {
+      function paint() {return preserveScroll(paintContents);}
+      function paintContents() {
         const stageFocused=stage.contains(document.activeElement);
         const inspectorFocused=inspector.contains(document.activeElement);
         const focusKey=(stage.contains(document.activeElement)||inspector.contains(document.activeElement)||chartPages.contains(document.activeElement))
@@ -1110,7 +1143,7 @@ const ClipVisuals = (() => {
         if(['V01','V05'].includes(key)) {
           const motion=html('div','tac-motion-options');
           const addCheck=(name,checked,change)=>{
-            const l=html('label','tac-check'), c=html('input');c.type='checkbox';c.checked=checked;
+            const l=html('label','tac-check'), c=html('input');c.type='checkbox';c.checked=checked;c.dataset.focus=name;
             c.addEventListener('change',()=>change(c.checked));l.append(c,document.createTextNode(name));motion.append(l);return c;
           };
           const confirm=addCheck('Confirmo cámara continua en los tramos seleccionados',cameraConfirmed,v=>{
